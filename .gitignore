@@ -1,0 +1,24 @@
+# Build outputs and local library trees
+/cache/
+/udp_tcp_proxy4-cmake.zip
+/3rd/*/
+/udp_tcp_proxy4-cmake/build*/
+/udp_tcp_proxy4-cmake/third_party/lib/
+/udp_tcp_proxy4-cmake/out/
+.vs/
+x64/
+Debug/
+Release/
+*.vcxproj.user
+*.suo
+*.obj
+*.pdb
+*.exe
+
+# Per-machine settings and runtime logs
+*.local.txt
+config.txt
+log/
+*.log
+.env
+.env.*

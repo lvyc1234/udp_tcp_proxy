@@ -1,0 +1,32 @@
+# 是否为生产者;消费者访问生产者侧开启的服务地址
+is_producer=1
+
+# 配对秘钥,用于生成配对加密信息(填not则输入IP端口进行配对，非not则使用该秘钥加密交换信息)
+pair_key=replace-with-shared-pair-key
+
+# 是否使用 ipv6
+use_ipv6=1
+ipv6_addr_my=[fd42:1234:5678::2]
+ipv6_addr_peer=[fd42:1234:5678::1]
+
+# 本地代理
+proxy_local_ip=127.0.0.1
+proxy_local_port=5201
+
+# 对端代理
+remote_proxy_ip=0.0.0.0
+remote_proxy_port=4567
+
+# 可靠传输协议类型(目前仅支持kcp:0)
+reliable_type=0
+
+# 加密传输类型(-1:不加密;0: X25519-ECDH秘钥协商 + XChaCha20-Poly1305-IETF版 加密)
+encrypt_type=-1
+
+# 是否双方约定秘钥种子进行秘钥生成(0:否;1:是;仅当encrypt_type为0时有用;若启用双方秘钥必须填写在配置文件且完全相同，支持中文)
+custom_agreed_key_gen=0
+cryptor_seed_my=example-producer-seed
+cryptor_seed_peer=example-consumer-seed
+
+# nat探测服务器地址
+stun_addr=49.12.125.53:3478
