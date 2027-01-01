@@ -1,6 +1,9 @@
 udp_tcp_proxy  |  点对点 UDP 端口转发
 =====================================
 
+Flutter 图形客户端 udp tcp proxy 的使用与构建说明见 client/README.md。
+以下介绍 main 分支的命令行程序。
+
 假设机器 B 上有一个只监听 127.0.0.1:5201 的 UDP 服务，机器 A 上有一个
 需要访问它的客户端。两台机器分别运行 udp_tcp_proxy4，建立通道后，
 A 上的客户端只需访问本机的 127.0.0.1:4567，就能与 B 上的服务交换数据。
@@ -24,12 +27,14 @@ A 上的客户端只需访问本机的 127.0.0.1:4567，就能与 B 上的服务
    沿原路返回客户端。每个进程读取一份配置，按数据报边界转发。
    明文和加密模式均可转发零字节数据报，客户端和服务可使用 IPv4 或 IPv6。
 
-2. 使用 IPv4 探测 NAT 并尝试打洞
-   两端用 STUN 获取各自的外部映射地址和端口，再相互发送
+2. 通过 IPv4 打洞或在局域网内直连
+   默认情况下，两端用 STUN 获取各自的外部映射地址和端口，再相互发送
    UDP 握手包。STUN 支持普通映射及 XOR 映射。即使服务器不支持额外的
    NAT 类型探测，程序也能用已取得的地址继续配对。应用流量直接在两端
    之间传输。程序没有中继回退机制，UDP 被阻断或映射不稳定时可能无法
-   建立通道。NAT 分类仅供参考。
+   建立通道。NAT 分类仅供参考。默认由系统选路，也可以用 ipv4_addr_my
+   指定网卡的本机 IPv4 地址。局域网内两台机器能直接互发 UDP 时，
+   可在两端设置 ipv4_lan=1，跳过 STUN 探测，无需互联网。
 
 3. 通过 IPv6 打洞建立跨网络的 UDP 直连
    两台机器可以位于不同网络。即使两端都有 IPv6 地址，NAT 或防火墙仍可能
@@ -38,11 +43,14 @@ A 上的客户端只需访问本机的 127.0.0.1:4567，就能与 B 上的服务
    映射，能否直连取决于实际的地址和端口映射以及防火墙规则。
    代理之间走 IPv6 时，本机的客户端和目标服务仍可以使用 IPv4 回环地址。
 
-4. 交换配对信息，或手动指定对端
+4. 交换配对码或手动交换打洞地址
    使用相同的 pair_key 时，每端都会输出一行配对密文。双方交换密文后，
-   程序核对角色和传输选项。启用数据加密时还会核对种子。手动模式下，
-   将 pair_key 设为 not，交换 Share this address with the peer 显示的地址，
-   例如 [fd42:1234:5678::2]:50001。
+   程序核对角色和传输选项。启用数据加密时还会核对种子。代理启动后，
+   访问端显示 peer-declared service，服务端显示 peer-declared listener。
+   这些地址由对方在配对码中声明，仅供核对。
+   手动模式下，将 pair_key 设为 not，只交换 Share this address with the
+   peer 显示的打洞地址，例如 [fd42:1234:5678::2]:50001。手动模式无法
+   从握手或回包中得知对方的业务地址。
 
 5. 独立设置数据加密
    pair_key 用于交换配对信息。应用数据是否加密由 encrypt_type 决定。
@@ -70,8 +78,6 @@ ipv6_addr_my                 [fd42:1234:5678::1]         [fd42:1234:5678::2]
 local_hole_port              50000                       50001
 proxy_local_ip               127.0.0.1                   127.0.0.1
 proxy_local_port             4567                        5201
-remote_proxy_ip              127.0.0.1                   127.0.0.1
-remote_proxy_port            5201                        4567
 udp_client_idle_ms           60000                       无需设置
 reliable_type                -1                          -1
 encrypt_type                 0                           0
@@ -80,9 +86,13 @@ custom_agreed_key_gen        1                           1
 跨互联网连接时，两端分别填写各自网卡上的公网 IPv6 地址。表中的 fd42 地址
 仅作示例，不能直接用于互联网通信。局域网测试可使用两端互通的本地 IPv6 地址。
 同机测试可将两边的 ipv6_addr_my 都设为 [::1]，打洞端口需不同。
-对端地址取自配对信息或手动输入，ipv6_addr_peer 不决定实际目的地址。
-消费者原样例使用 0.0.0.0，会监听所有 IPv4 接口。只供本机访问时按表中
-所示填写 127.0.0.1。
+对端打洞地址取自配对码或手动输入，ipv6_addr_peer 不决定实际目的地址。
+
+两端只填写各自的 proxy_local_ip 和 proxy_local_port。在 A 上，它们指定
+本机供应用访问的监听地址和端口。在 B 上，它们决定实际的 UDP 转发目标。
+A 的原样例使用 0.0.0.0，会监听所有 IPv4 接口。只供本机访问时按表中
+所示填写 127.0.0.1。IPv4 和 IPv6 的 UDP 直通模式均忽略旧配置中的
+remote_proxy_ip 和 remote_proxy_port，这两项都可以省略。
 
 两端使用相同的私有 pair_key，另为两端分别准备不同的私有种子。
 A 的 cryptor_seed_my 必须与 B 的 cryptor_seed_peer 相同，B 的
@@ -100,8 +110,26 @@ cryptor_seed_my 必须与 A 的 cryptor_seed_peer 相同。不要沿用示例值
 往返成功。单独出现 hole success! 只能确认代理间的握手成功。
 
 如果使用 IPv4，请复制 config/40-config.txt 和 config/41-config.txt，
-按需修改 stun_addr 和私有种子。示例目标服务端口为 8081。即使设置
-pair_key=not，也会向配置的 STUN 服务探测映射，最多尝试三轮。
+保留 use_ipv6=0，替换示例口令和种子。示例中的目标服务使用
+127.0.0.1:8081。根据两端所在网络选择下面一种方式。
+
+- 跨网络打洞时，省略 ipv4_lan 或设置 ipv4_lan=0，填写可用的 stun_addr。
+  即使设置 pair_key=not，也会向 STUN 服务探测映射，最多尝试三轮。
+- 仅在两端能直接互发 UDP 的局域网内使用 ipv4_lan=1。两端启用后，
+  程序忽略 stun_addr，直接使用本机 IPv4 和实际绑定的 UDP 端口配对。
+  仍需交换配对码或手动输入对方的地址和端口，再完成 UDP 握手。
+  两种配对方式都能启用数据加密。ipv4_lan=1 不能与 use_ipv6=1 同时使用。
+
+两端可以分别选择用于隧道通信的网卡。
+
+- 省略 ipv4_addr_my、留空或设为 0.0.0.0 时，系统按路由选择出口。
+  局域网直连会绑定默认路由对应的具体地址。没有默认路由时，程序只在
+  有唯一可用的非回环 IPv4 地址时自动选择，否则会提示手动指定。
+- 要指定网卡，将 ipv4_addr_my 设为该网卡当前分配的本机 IPv4 地址，
+  无需附加端口。地址不可用时程序会报错退出，可更新地址或留空重试。
+  仅在同机测试时使用 127.0.0.1。
+- 探测、打洞和转发共用一个 UDP 套接字，本地端口由 local_hole_port
+  指定，设为 0 或省略时自动分配。选择网卡不会修改 proxy_local_ip。
 
 三、main 分支的运行和排查
 --------------------------
@@ -119,18 +147,21 @@ pair_key=not，也会向配置的 STUN 服务探测映射，最多尝试三轮�
 - 看到 AddProxyNode failed 时检查本地地址和端口是否已被占用。握手成功后
   可按 Ctrl+C 退出，Linux 也可发 SIGTERM。程序会等待后台线程结束。
 - v0.1.0 安装包仍保留首版行为。使用 main 的收发和资源释放修复需重新编译。
-  在仓库根目录可用 Python 3 运行下列测试，无需外部 STUN 服务。四个脚本
-  分别检查双向转发与客户端切换、握手丢包与乱序、STUN 响应、配置与配对。
+  在仓库根目录可用 Python 3 运行下列测试，无需外部 STUN 服务。各脚本
+  分别检查双向转发与客户端切换、握手丢包与乱序、STUN 响应、IPv4 网卡
+  选择与局域网直连，以及配置与配对。
 
     python3 tests/udp_loopback.py ./build/udp_tcp_proxy4 --rounds 3 --packets 1000
     python3 tests/udp_handshake.py ./build/udp_tcp_proxy4
     python3 tests/stun_loopback.py ./build/udp_tcp_proxy4
+    python3 tests/ipv4_interface.py ./build/udp_tcp_proxy4
     python3 tests/config_loopback.py ./build/udp_tcp_proxy4
 
 四、目录与构建
 --------------
 
 3rd/                         第三方依赖源码包和构建脚本
+client/                      Flutter 图形客户端，详见 client/README.md
 config/                      IPv4、IPv6 和实验性配置样例
 third_party/                 依赖头文件、KCP 源码和静态库放置位置
 udp_tcp_proxy4/examples/      程序入口、配置读取和配对过程

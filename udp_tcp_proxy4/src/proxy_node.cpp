@@ -3,6 +3,7 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
 
+#include "crypto_util.h"
 #include "crypto_worker.h"
 #include "kcp_signal_worker.h"
 #include "logger.h"
@@ -609,6 +610,8 @@ int32_t ProxyNode::InitDirectUdp(ProxyInfo& info)
         }
         next = channel.crypto.get();
     }
+    channel.local.SetTrafficStats(info.udp_stats);
+    channel.tunnel.SetTrafficStats(info.udp_stats, channel.crypto ? CryptoUtil::AEAD_OVERHEAD : 0);
     if (Worker::Link(&channel.tunnel, next)) {
         return UV_EINVAL;
     }

@@ -1,6 +1,8 @@
 #ifndef __PROXY_NODE_H__
 #define __PROXY_NODE_H__
 
+#include <atomic>
+#include <cstdint>
 #include <iomanip>
 #include <memory>
 #include <mutex>
@@ -140,6 +142,16 @@ protected:
     bool                                          m_listen_ipv6 = false;
 };
 
+// Application payloads successfully sent by the direct UDP channel. TX goes
+// to the tunnel and RX goes to the local application, regardless of role.
+struct UdpTrafficStats
+{
+    std::atomic<uint64_t> tx_bytes{0};
+    std::atomic<uint64_t> rx_bytes{0};
+    std::atomic<uint64_t> tx_packets{0};
+    std::atomic<uint64_t> rx_packets{0};
+};
+
 struct ProxyInfo
 {
     ProxyNode::ProxyType proxy_type;
@@ -154,7 +166,8 @@ struct ProxyInfo
     int32_t              reliable_type     = 0; // TODO:laster change
     std::string          cryptor_seed_my;
     std::string          cryptor_seed_peer;
-    // Local runtime state only. Neither field is part of the pairing string.
+    // Local runtime state only. These fields are never part of the pairing string.
+    std::shared_ptr<UdpTrafficStats> udp_stats;
     int32_t              udp_client_idle_ms = 60000;
     std::string          udp_handshake;
     bool                 is_producer;

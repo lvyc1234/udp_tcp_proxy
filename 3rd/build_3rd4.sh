@@ -119,6 +119,7 @@ build_libsodium() {
     local configure_param=(
         --enable-static
         --disable-shared
+        --with-pic
     )
     local m_cflags
     if [[ "$BUILD_TYPE" == "Release" ]]; then
@@ -130,7 +131,7 @@ build_libsodium() {
     if [[ "$MY_PLATFORM" == "Termux" ]]; then
         m_cflags+=" -Dmemset_explicit=memset"
     fi
-    configure_param+=("CFLAGS=$m_cflags")
+    configure_param+=("CFLAGS=$m_cflags -fPIC")
 
     ./configure "${configure_param[@]}"
     make -j"$core_num"
@@ -148,6 +149,7 @@ build_libuv() {
     cd build-cmake || exit
 
     cmake -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
         -DLIBUV_BUILD_SHARED=OFF \
         -DBUILD_TESTING=OFF \
         -DCMAKE_C_FLAGS=-g \
@@ -171,6 +173,7 @@ build_log4cplus() {
         local configure_param=(
             --enable-static
             --disable-shared
+            --with-pic
         )
         local m_cflags
         if [[ "$BUILD_TYPE" == "Release" ]]; then
@@ -187,6 +190,7 @@ build_log4cplus() {
         cd build-cmake || exit
 
         cmake -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DBUILD_SHARED_LIBS=OFF \
             -DWITH_UNIT_TESTS=OFF \
             -DCMAKE_CXX_FLAGS="-g" \
@@ -212,6 +216,7 @@ build_poco() {
     cd build-cmake || exit
 
     cmake -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
         -DBUILD_SHARED_LIBS=OFF \
         -DCMAKE_CXX_FLAGS="-g" \
         ..

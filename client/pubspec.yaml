@@ -1,0 +1,24 @@
+name: udp_tcp_proxy
+description: Multi-platform client for the udp tcp proxy native UDP tunnel.
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: '>=3.13.0 <4.0.0'
+  flutter: '>=3.47.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  ffi: ^2.1.4
+  file_selector: ^1.0.3
+  flutter_secure_storage: ^10.0.0
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^7.0.0
+dev_dependencies:
+  integration_test:
+    sdk: flutter
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true

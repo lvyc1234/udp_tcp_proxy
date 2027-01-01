@@ -2,10 +2,13 @@
 #define __UDP_WORKER_H__
 
 #include <Poco/Net/DatagramSocket.h>
+#include <memory>
 #include <vector>
 
 #include "session_info.h"
 #include "worker.h"
+
+struct UdpTrafficStats;
 
 class UdpWorker: public Worker
 {
@@ -39,15 +42,25 @@ public:
     void SetIsFront(bool is_front) { m_is_front = is_front; }
     bool GetIsFront() const { return m_is_front; }
 
+    // Set once, before starting the owner loop's receive callbacks.
+    void SetTrafficStats(const std::shared_ptr<UdpTrafficStats>& stats, int32_t tx_overhead = 0)
+    {
+        m_stats = stats;
+        m_tx_overhead = tx_overhead;
+    }
+
 private:
     uv_udp_t* Socket() { return reinterpret_cast<uv_udp_t*>(m_uv_handle); }
     int  InitSocket(uv_loop_t* loop);
-    int  Send(const uint8_t* buffer, int32_t len);
+    // Only business datagrams supply a nonnegative payload length.
+    int  Send(const uint8_t* buffer, int32_t len, int32_t payload_len = -1);
     static void OnDatagram(uv_udp_t* handle, ssize_t nread, const uv_buf_t* buf, const sockaddr* addr, unsigned flags);
     bool HandleLateHandshake(const uint8_t* data, int len);
     void ExpireClient(uint64_t now);
     void ToCloseUv() override;
 
+    std::shared_ptr<UdpTrafficStats> m_stats;
+    int32_t                  m_tx_overhead = 0;
     Poco::Net::SocketAddress m_peer_address;
     std::string              m_handshake;
     bool                     m_is_front = true;

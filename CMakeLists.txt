@@ -9,12 +9,24 @@ endif()
 
 project(udp_tcp_proxy4 LANGUAGES C CXX)
 
-set(target "udp_tcp_proxy4")
+option(UTP_BUILD_BRIDGE "Build the Flutter native library instead of the CLI" OFF)
+if(UTP_BUILD_BRIDGE)
+    set(target "udp_proxy_bridge")
+else()
+    set(target "udp_tcp_proxy4")
+endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-if(MSVC)
+if(MSVC AND UTP_BUILD_BRIDGE)
+    # Flutter's runner uses wide Win32 APIs. Our static log4cplus uses char.
+    remove_definitions(-DUNICODE -D_UNICODE)
+    # The bundled native dependencies use a release static CRT in every
+    # Flutter mode. No C++ objects cross the C API boundary.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    add_compile_options(/U_DEBUG /D_ITERATOR_DEBUG_LEVEL=0)
+elseif(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
@@ -86,6 +98,11 @@ foreach(config IN ITEMS debug release)
         "${lib_dir}/libsodium${ext}")
 endforeach()
 
+if(UTP_BUILD_BRIDGE)
+    set(debug_dir "${release_dir}")
+    set(debug_libs "${release_libs}")
+endif()
+
 if(NOT multi_config)
     string(TOLOWER "${CMAKE_BUILD_TYPE}" config)
     if(config STREQUAL "debug")
@@ -109,10 +126,19 @@ file(GLOB_RECURSE PROJECT_SOURCES CONFIGURE_DEPENDS     # 递归收集项目源�
 # ------------------------------------------------------------
 # 可执行文件
 # ------------------------------------------------------------
-add_executable(${target}                                 # 定义可执行程序 udp_tcp_proxy4
-    udp_tcp_proxy4/examples/main.cpp                     # 主入口文件 main.cpp
-    ${PROJECT_SOURCES}                                   # 加入项目所有源文件
-)
+if(UTP_BUILD_BRIDGE)
+    set(bridge_source udp_tcp_proxy4/bridge/udp_proxy_bridge.cpp)
+    add_library(${target} SHARED ${bridge_source} ${PROJECT_SOURCES})
+    if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(${target} PRIVATE "LINKER:--exclude-libs,ALL")
+    endif()
+    if(MSVC)
+        set_source_files_properties(${bridge_source} PROPERTIES COMPILE_OPTIONS /utf-8)
+    endif()
+    set_target_properties(${target} PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+else()
+    add_executable(${target} udp_tcp_proxy4/examples/main.cpp ${PROJECT_SOURCES})
+endif()
 
 # ------------------------------------------------------------
 # 添加三方库
@@ -139,6 +165,13 @@ target_include_directories(${target}
 )
 
 target_compile_definitions(${target} PRIVATE POCO_STATIC POCO_NO_AUTOMATIC_LIBS)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND MSVC_VERSION GREATER_EQUAL 1930)
+    # Leave the developer's checkout path out of __FILE__ strings in distributed binaries.
+    file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}" source_path)
+    target_compile_options(${target} PRIVATE
+        "$<$<NOT:$<CONFIG:Debug>>:/experimental:deterministic>"
+        "$<$<NOT:$<CONFIG:Debug>>:/pathmap:${source_path}=udp_tcp_proxy>")
+endif()
 target_link_libraries(${target} PRIVATE
     "$<$<CONFIG:Debug>:${debug_libs}>"
     "$<$<NOT:$<CONFIG:Debug>>:${release_libs}>"
@@ -151,6 +184,8 @@ else()
     target_link_libraries(${target} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(${target} PRIVATE rt)
+    elseif(ANDROID)
+        target_link_libraries(${target} PRIVATE log)
     endif()
 endif()
 

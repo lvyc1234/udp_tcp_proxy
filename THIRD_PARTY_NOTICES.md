@@ -2,6 +2,10 @@
 
 根目录的 [MITNC-1.0](LICENSE) 适用于本项目原创部分。下列代码、头文件、压缩包及其中的其他上游内容保留各自的版权声明和许可。根许可中的限制不追加到这些上游内容。
 
+## Flutter 客户端
+
+`client/pubspec.lock` 记录了 Flutter 客户端依赖的包和版本。Flutter 构建时汇总所用引擎、字体和 Dart 包的许可。桌面版本随附 `data/flutter_assets/NOTICES.Z`。在客户端的「设置 → 关于 udp tcp proxy」中可查看许可。下列原生组件也用于 Flutter 客户端所调用的 C++ 代理。
+
 ## 直接包含的代码
 
 | 组件 | 在工程中的位置 | 许可 |

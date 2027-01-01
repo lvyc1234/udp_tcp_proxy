@@ -1,0 +1,6 @@
+// The Dart VM looks up these C symbols in the application process.
+ENABLE_DEBUG_DYLIB = NO
+STRIP_STYLE = non-global
+UTP_ENTRY_POINTS = -Wl,-u,_utp_default_ipv4 -Wl,-u,_utp_create -Wl,-u,_utp_pair -Wl,-u,_utp_connect -Wl,-u,_utp_poll -Wl,-u,_utp_stop -Wl,-u,_utp_destroy
+OTHER_LDFLAGS = $(inherited) "$(TARGET_TEMP_DIR)/libudp_proxy_bridge.a" $(UTP_ENTRY_POINTS) -Wl,-export_dynamic -lc++ -liconv -lresolv -lz -framework CoreFoundation -framework Security -framework SystemConfiguration
+CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements

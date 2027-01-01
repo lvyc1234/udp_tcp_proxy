@@ -45,12 +45,21 @@ bool SameEndpoint(const sockaddr* a, const sockaddr* b)
     return false;
 }
 
+void RecordTraffic(UdpTrafficStats& stats, bool tx, int32_t bytes)
+{
+    (tx ? stats.tx_bytes : stats.rx_bytes).fetch_add(static_cast<uint64_t>(bytes), std::memory_order_relaxed);
+    (tx ? stats.tx_packets : stats.rx_packets).fetch_add(1, std::memory_order_relaxed);
+}
+
 // uv_udp_send can outlive both the read buffer and the worker on shutdown.
 struct PendingDatagram
 {
     uv_udp_send_t        request{};
     std::vector<uint8_t> payload;
     uv_buf_t             buf;
+    std::shared_ptr<UdpTrafficStats> stats;
+    int32_t              payload_len = 0;
+    bool                 tx = false;
 
     PendingDatagram(const uint8_t* data, int len) : payload(data, data + len)
     {
@@ -63,7 +72,10 @@ struct PendingDatagram
 
     static void Complete(uv_udp_send_t* req, int status)
     {
-        delete static_cast<PendingDatagram*>(req->data);
+        std::unique_ptr<PendingDatagram> pending(static_cast<PendingDatagram*>(req->data));
+        if (status == 0 && pending->stats) {
+            RecordTraffic(*pending->stats, pending->tx, pending->payload_len);
+        }
         if (status < 0 && status != UV_ECANCELED) {
             LOG_ERROR("UDP send failed: " << uv_strerror(status));
         }
@@ -260,7 +272,7 @@ int32_t UdpWorker::OnRead(MsgInfo* message)
     return rc;
 }
 
-int UdpWorker::Send(const uint8_t* buffer, int32_t len)
+int UdpWorker::Send(const uint8_t* buffer, int32_t len, int32_t payload_len)
 {
     if (!m_uv_handle || m_commit_close_uv || !buffer || len < 0) {
         return UV_EINVAL;
@@ -275,6 +287,11 @@ int UdpWorker::Send(const uint8_t* buffer, int32_t len)
             return UV_ENOBUFS;
         }
         auto pending = std::make_unique<PendingDatagram>(buffer, len);
+        if (m_stats && payload_len >= 0) {
+            pending->stats = m_stats;
+            pending->payload_len = payload_len;
+            pending->tx = m_is_front;
+        }
         rc = uv_udp_send(&pending->request, Socket(), &pending->buf, 1, dest, PendingDatagram::Complete);
         if (rc == 0) {
             pending.release();
@@ -284,6 +301,9 @@ int UdpWorker::Send(const uint8_t* buffer, int32_t len)
     if (rc != len) {
         LOG_WARN("UDP send failed: " << (rc < 0 ? uv_strerror(rc) : "short datagram"));
         return rc < 0 ? rc : UV_EIO;
+    }
+    if (m_stats && payload_len >= 0) {
+        RecordTraffic(*m_stats, m_is_front, payload_len);
     }
     return rc;
 }
@@ -299,7 +319,7 @@ int32_t UdpWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
             return UV_ENOTCONN;
         }
     }
-    int rc = Send(buffer, len);
+    int rc = Send(buffer, len, len);
     if (rc == len) {
         AddRecvFromFrontCount(rc);
         if (m_has_client) {
@@ -331,7 +351,7 @@ int32_t UdpWorker::InputDataFromBack(const uint8_t* buffer, int32_t len)
         AddWriteTask();
         return len;
     }
-    int rc = Send(buffer, len);
+    int rc = Send(buffer, len, len - m_tx_overhead);
     if (rc == len) {
         AddRecvFromBackCount(rc);
     }

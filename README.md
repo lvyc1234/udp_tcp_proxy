@@ -2,6 +2,8 @@
 
 用 C++17 编写的点对点 UDP 代理。两台机器各运行一个 `udp_tcp_proxy4` 进程，客户端向本地端口发送数据，另一端将数据交给已有的 UDP 服务，再把响应送回客户端。
 
+使用图形界面请看 [udp tcp proxy · Flutter 客户端](client/README.md)。下文介绍命令行程序的构建、配置和运行。
+
 ```text
 机器 A · 消费者                                        机器 B · 生产者
 
@@ -9,7 +11,7 @@ UDP 客户端 ⇄ 127.0.0.1:4567 ⇄ 代理 A  ←── UDP ──→  代理 B
                               :50000                 :50001      UDP 服务
 ```
 
-图中 `4567` 是客户端访问的端口，`5201` 是目标服务的端口。`50000` 和 `50001` 用于两个代理之间的通信。IPv4 模式使用 STUN 探测外部映射地址并尝试 UDP 打洞。IPv6 模式也支持跨互联网打洞，两台机器无需位于同一局域网。
+图中 `4567` 是客户端访问的端口，`5201` 是目标服务的端口。`50000` 和 `50001` 用于两个代理之间的通信。IPv4 默认使用 STUN 探测外部映射并尝试 UDP 打洞。在两台设备能互通的局域网内，可启用 IPv4 直连，跳过 STUN。IPv6 也支持跨互联网打洞。
 
 > **本文对应 `main`。** [v0.1.0 的安装包](https://github.com/lvyc1234/udp_tcp_proxy/releases/tag/v0.1.0) 保留首版行为。要使用最新的握手、转发和资源回收改进，请从 `main` 构建。当前[程序入口](udp_tcp_proxy4/examples/main.cpp)只启用 UDP 双向转发，仓库中的 TCP/KCP 入口尚未启用。
 
@@ -18,9 +20,10 @@ UDP 客户端 ⇄ 127.0.0.1:4567 ⇄ 代理 A  ←── UDP ──→  代理 B
 | 功能 | 当前行为 |
 | --- | --- |
 | UDP 双向转发 | 访问端监听本地 UDP 端口，服务端把数据交给已有的 UDP 服务，响应沿原路返回。明文和加密模式都保留数据报边界，包括零字节数据报。 |
-| IPv4 NAT 探测与打洞 | 通过 STUN 获取外部映射地址，支持普通映射和 XOR 映射。服务器仅返回映射时也能继续配对，NAT 分类仅供参考。STUN 服务器不转发应用流量，打洞失败时没有中继回退。 |
+| IPv4 NAT 探测与打洞 | 默认由系统选路，也可用 `ipv4_addr_my` 绑定指定网卡的本机 IPv4。STUN 支持普通映射和 XOR 映射，取得映射即可配对，NAT 分类仅供参考。STUN 服务器不转发应用流量，打洞失败时没有中继回退。 |
+| IPv4 局域网直连 | 两端设为 `ipv4_lan=1` 时直接交换网卡地址和 UDP 端口，无需 STUN 或互联网。支持配对码和手动配对，两种方式均可启用数据加密。 |
 | IPv6 UDP 打洞与直连 | 两端可跨互联网连接。在网络测试显示为 NAT2、NAT3 或 NAT4 的环境中，双方可互发 UDP 握手包，尝试建立点对点直连。应用侧仍可使用 IPv4 回环地址。 |
-| 两种配对方式 | 两端使用相同的 `pair_key` 交换配对密文，或设为 `not` 后手工输入对端的地址和端口。 |
+| 两种配对方式 | 两端使用相同的 `pair_key` 交换配对密文，或设为 `not` 后只交换打洞地址和端口。两种方式都无需填写对方的业务地址。 |
 | 可选的数据加密 | `encrypt_type=-1` 表示明文，`0` 使用 libsodium 的 XChaCha20-Poly1305。启用加密时须设置 `custom_agreed_key_gen=1` 和两端约定的种子。 |
 | 运行日志 | 两端分别记录地址探测、握手和会话状态。日志文件为 `udp2udp_proxy_0.log` 和 `udp2udp_proxy_1.log`，重启会清理同名旧日志。 |
 
@@ -59,6 +62,23 @@ cmake --build build --parallel
 - **Termux** 的依赖目录通常使用 `android_arm64_debug`。如果找不到 `__cxa_init_primary_exception` 等符号，请检查 libc++ 版本。编译笔记见 [readme.txt](readme.txt)。
 - **macOS** 可保留脚本生成的 `darwin_*` 目录名。CMake 优先查找 `macos_*`，找不到时使用 `darwin_*`。
 
+## 使用 IPv4 和选择网卡
+
+访问端复制 [40-config.txt](config/40-config.txt)，服务端复制 [41-config.txt](config/41-config.txt)。保留 `use_ipv6=0`，更换示例配对口令和种子。示例中访问端监听 UDP 端口 `4567`，服务端将请求转发到本机的 `127.0.0.1:8081`。启动和配对步骤同下文。
+
+| 连接场景 | 两端的设置 | 交换的地址 |
+| --- | --- | --- |
+| 跨网络打洞（默认） | 省略 `ipv4_lan` 或设为 `0`，填写可用的 `stun_addr`。即使使用 `pair_key=not` 也会探测映射，最多尝试三轮。 | STUN 返回的外部映射地址和端口 |
+| 局域网内的两台设备可以直接互发 UDP | 两端都设置 `ipv4_lan=1`。程序忽略 `stun_addr`，不会查询或连接 STUN 服务。 | 本机网卡的 IPv4 和实际绑定的 UDP 端口 |
+
+局域网直连仍需双方交换配对码或手动输入对方的地址，再完成 UDP 握手。两种配对方式均可启用数据加密。直连仅适用于 `use_ipv6=0`。如果两台机器之间启用了访客网络隔离或防火墙拦截了 UDP，握手仍可能失败。
+
+- 省略 `ipv4_addr_my`、留空或设为 `0.0.0.0` 时，程序由系统选路。STUN 模式绑定通配地址。局域网直连模式会绑定默认路由对应的具体地址。没有默认路由时，仅在本机有唯一可用的非回环 IPv4 地址时自动选用它。
+- 要**指定网卡**，将 `ipv4_addr_my` 设为该网卡当前分配的本机 IPv4 地址，无需端口。指定的地址不可用时程序会报错退出。仅在同机测试时使用 `127.0.0.1`。
+- `local_hole_port` 指定两端代理各自使用的 UDP 端口，设为 `0` 或省略时由系统分配。地址探测、握手和隧道转发共用同一个 UDP 套接字。
+
+**业务地址与网卡选择互相独立。** `proxy_local_ip` 和 `proxy_local_port` 在访问端决定应用的本机入口，在服务端决定实际转发目标。只供本机应用访问时，建议将访问端的 `proxy_local_ip` 设为 `127.0.0.1`。当前 UDP 模式忽略旧配置中的 `remote_proxy_ip` 和 `remote_proxy_port`，IPv4 和 IPv6 均可省略这两项。
+
 ## 通过 IPv6 测试双端转发
 
 即使两台机器都有公网 IPv6 地址，路由器或防火墙也可能拦截对方主动发来的第一个 UDP 包。打洞时，两端都从各自绑定的 UDP 端口向对方发包，让后续报文有机会作为返回流量通过。能否直连取决于双方的地址映射、端口映射和防火墙规则。
@@ -89,7 +109,6 @@ cp config/61-config.txt config/producer.local.txt
 | `ipv6_addr_my` | `[fd42:1234:5678::1]` | `[fd42:1234:5678::2]` |
 | `local_hole_port` | `50000` | `50001` |
 | `proxy_local_ip` / `proxy_local_port` | `127.0.0.1` / `4567` | `127.0.0.1` / `5201` |
-| `remote_proxy_ip` / `remote_proxy_port` | `127.0.0.1` / `5201` | `127.0.0.1` / `4567` |
 | `udp_client_idle_ms` | `60000` | 无需设置 |
 | `reliable_type` | `-1` | `-1` |
 | `encrypt_type` / `custom_agreed_key_gen` | `0` / `1` | `0` / `1` |
@@ -108,8 +127,8 @@ cp config/61-config.txt config/producer.local.txt
 
 可以指定任意扩展名的配置文件。省略参数时先读取当前工作目录的 `./config.txt`。没有该文件时，程序进入本机明文自测，分别输入 `0` 和 `1` 选择消费者和生产者。自测使用 `127.0.0.1:4567` 访问 `127.0.0.1:8081`，需要自行运行目标 UDP 服务。
 
-- 使用配对密文时，通过可信渠道交换 `begin` 和 `end` 之间的一行十六进制文本，将对端的文本粘贴到本机提示处并回车。
-- 使用 `pair_key=not` 时，交换 `Share this address with the peer` 后的地址，按提示输入对方的 `[IPv6]:端口` 或 `IPv4:端口`。
+- 使用配对密文时，通过可信渠道交换 `begin` 和 `end` 之间的一行十六进制文本，将对端的文本粘贴到本机提示处并回车。启动成功后，访问端的 `peer-declared service` 和服务端的 `peer-declared listener` 分别显示对方在配对码中声明的业务地址，仅供核对。
+- 使用 `pair_key=not` 时，只交换 `Share this address with the peer` 后的打洞地址，按提示输入对方的 `[IPv6]:端口` 或 `IPv4:端口`。手动配对不会获取对方的业务地址。
 
 两端出现 `hole success!` 后，等待 `AddProxyNode success`。
 
@@ -127,6 +146,7 @@ cp config/61-config.txt config/producer.local.txt
 python3 tests/udp_loopback.py ./build/udp_tcp_proxy4 --rounds 3 --packets 1000
 python3 tests/udp_handshake.py ./build/udp_tcp_proxy4
 python3 tests/stun_loopback.py ./build/udp_tcp_proxy4
+python3 tests/ipv4_interface.py ./build/udp_tcp_proxy4
 python3 tests/config_loopback.py ./build/udp_tcp_proxy4
 ```
 
@@ -135,13 +155,15 @@ python3 tests/config_loopback.py ./build/udp_tcp_proxy4
 - [双向转发](tests/udp_loopback.py)使用 `::1` 建立通道，分别用 IPv4 和 IPv6 模拟客户端及服务，覆盖明文、加密、空数据报、连续变长报文、空闲后更换客户端和端口占用。`--packets` 指定每轮 IPv4 业务测试中每种模式追加的 1200 字节报文数量。
 - [握手](tests/udp_handshake.py)模拟丢包、乱序、旧端确认和握手后立即发送首包。建立通道后的前三秒内，程序会过滤与本次握手完全相同的控制报文。明文应用应避免在此期间发送完全相同的十字节内容。
 - [STUN](tests/stun_loopback.py)在本机模拟六种服务响应，检查映射、超时重试和 NAT 分类。
+- [IPv4 网卡选择与局域网直连](tests/ipv4_interface.py)检查系统选路、指定来源地址和无效地址报错，并在跳过 STUN 的情况下分别验证配对码、手动地址、明文和加密的双向转发。
 - [配置与配对](tests/config_loopback.py)检查 UTF-8 BOM、手工地址、配对文本和错误端口。
 
 ## 其他模式与排查
 
 | 现象或需求 | 处理方式 |
 | --- | --- |
-| 使用 IPv4 | 复制 `config/40-config.txt` 和 `41-config.txt`，检查 `stun_addr` 和种子。示例服务端口是 `8081`。启动会访问配置的 STUN 服务，最多尝试三轮。即使设置 `pair_key=not`，IPv4 仍需要探测映射。 |
+| `ipv4_addr_my is unavailable` | 检查指定网卡是否启用、地址是否变化。更新为该网卡当前的本机 IPv4，或清空 `ipv4_addr_my` 恢复系统选路。 |
+| `Cannot select an IPv4 LAN address` | 系统没有可用的默认路由，且无法确定唯一的本机地址。将 `ipv4_addr_my` 设为能与对方互通的本机网卡 IPv4 地址。 |
 | `ipv6_addr_my not in local ipv6 list` | 为两端分别填写实际网卡地址。单机测试也可将两端都设为 `[::1]` 并使用不同的打洞端口。手动设置时不会访问地址查询服务。实际对端地址由配对信息或手动输入决定。 |
 | `AddProxyNode failed` | 检查消费者的本地监听地址和端口是否被占用。只有本机的业务端口和隧道端口都开始接收后，本机才会报告代理创建成功。 |
 | 更换客户端后没有响应 | 停止原客户端的请求，等待双向通信空闲超过 `udp_client_idle_ms`，再由新客户端发送。 |

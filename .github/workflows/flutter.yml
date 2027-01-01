@@ -1,0 +1,175 @@
+name: Flutter clients
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'flutter-ci/**']
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.4'
+  FLUTTER_REVISION: fd84ba6db81a704a5cc59ea539c3ecc244c930b3
+  FLUTTER_SUPPRESS_ANALYTICS: 'true'
+  CMAKE_POLICY_VERSION_MINIMUM: '3.10'
+
+jobs:
+  build:
+    name: ${{ matrix.artifact }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            runner: windows-2022
+            artifact: udp-tcp-proxy-windows-x64
+          - platform: linux
+            runner: ubuntu-24.04
+            artifact: udp-tcp-proxy-linux-x64
+          - platform: android
+            runner: ubuntu-24.04
+            artifact: udp-tcp-proxy-android-arm64-debug
+          - platform: macos
+            runner: macos-15
+            artifact: udp-tcp-proxy-macos-arm64
+          - platform: ios
+            runner: macos-15
+            artifact: udp-tcp-proxy-ios-arm64-unsigned
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Flutter SDK
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          git clone --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git $sdk
+          if ($LASTEXITCODE) { throw 'Flutter checkout failed' }
+          if ((git -C $sdk rev-parse HEAD) -ne $env:FLUTTER_REVISION) { throw 'Unexpected SDK revision' }
+          Join-Path $sdk 'bin' | Add-Content -LiteralPath $env:GITHUB_PATH
+
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build cmake clang libgtk-3-dev libsecret-1-dev unzip
+
+      - name: Configure Android ARM64 toolchain
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          ndk=28.2.13676358
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;$ndk" "cmake;3.22.1"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+
+      - name: Resolve locked Flutter packages
+        working-directory: client
+        run: flutter pub get --enforce-lockfile
+
+      - name: Compile Windows static libraries
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: .\scripts\build-windows-deps.ps1 -BuildDirectory (Join-Path $env:RUNNER_TEMP 'utp')
+
+      - name: Compile Linux PIC libraries
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          bash 3rd/build_3rd4.sh Release > "$RUNNER_TEMP/native.log" 2>&1 || { tail -n 100 "$RUNNER_TEMP/native.log"; exit 1; }
+          mkdir -p third_party/lib
+          cp -R 3rd/linux_amd64_release third_party/lib/
+
+      - name: Analyze desktop client
+        if: matrix.platform == 'windows' || matrix.platform == 'linux'
+        working-directory: client
+        run: flutter analyze --no-pub
+
+      - name: Build and test Windows client
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        working-directory: client
+        run: |
+          flutter build windows --release --no-pub --split-debug-info=build/symbols
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bundle = 'build\windows\x64\runner\Release'
+          $env:UDP_PROXY_BRIDGE = (Resolve-Path "$bundle\udp_proxy_bridge.dll").Path
+          flutter test --no-pub --reporter expanded
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath $bundle -Destination ..\dist -Recurse
+
+      - name: Build and test Linux client
+        if: matrix.platform == 'linux'
+        shell: bash
+        working-directory: client
+        run: |
+          flutter build linux --release --no-pub
+          bundle=build/linux/x64/release/bundle
+          export UDP_PROXY_BRIDGE="$PWD/$bundle/lib/libudp_proxy_bridge.so"
+          test -s "$UDP_PROXY_BRIDGE"
+          # Match the runner's system exception unwinder in flutter_tester.
+          LD_PRELOAD="$(gcc -print-file-name=libgcc_s.so.1)" flutter test --no-pub --reporter expanded
+          mkdir -p ../dist
+          tar -C "$bundle" -czf ../dist/udp-tcp-proxy-linux-x64.tar.gz .
+
+      - name: Build installable Android debug APK
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          bash scripts/build-android-bridge.sh arm64-v8a
+          cd client
+          flutter build apk --debug --target-platform android-arm64 --no-pub
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libudp_proxy_bridge.so'
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          mkdir -p ../dist
+          cp "$apk" ../dist/udp-tcp-proxy-arm64-debug.apk
+
+      - name: Build Apple client and check linked bridge
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: client
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          UTP_JOBS: '3'
+        run: |
+          test "$(uname -m)" = arm64
+          mkdir -p ../dist
+          if [[ "$PLATFORM" == macos ]]; then
+            echo 'ARCHS = arm64' > "$RUNNER_TEMP/arm64.xcconfig"
+            XCODE_XCCONFIG_FILE="$RUNNER_TEMP/arm64.xcconfig" flutter build macos --release --no-pub
+            app='build/macos/Build/Products/Release/udp tcp proxy.app'
+            executable="$app/Contents/MacOS/udp tcp proxy"
+            ditto -c -k --keepParent "$app" ../dist/udp-tcp-proxy-macos-arm64.zip
+          else
+            flutter build ipa --release --no-codesign --no-pub
+            archive=build/ios/archive/Runner.xcarchive
+            executable="$archive/Products/Applications/Runner.app/Runner"
+            ditto -c -k --keepParent "$archive" ../dist/Runner-unsigned.xcarchive.zip
+          fi
+          xcrun lipo "$executable" -verify_arch arm64
+          xcrun nm -arch arm64 -gU "$executable" > "$RUNNER_TEMP/symbols"
+          for symbol in create pair connect poll stop destroy default_ipv4; do
+            grep -E "[[:space:]]_utp_${symbol}$" "$RUNNER_TEMP/symbols"
+          done
+
+      - name: Include notices and client instructions
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath LICENSE, LICENSES, THIRD_PARTY_NOTICES.md, client/README.md -Destination dist -Recurse
+
+      - name: Upload client
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

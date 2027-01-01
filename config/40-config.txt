@@ -8,6 +8,9 @@ pair_key=replace-with-shared-pair-key
 use_ipv6=0
 ipv6_addr_peer=[fd42:1234:5678::2]
 
+# 默认由系统选路。要指定打洞网卡，取消下一行的注释并填入该网卡的本机 IPv4 地址。
+# ipv4_addr_my=
+
 # 本地代理
 proxy_local_ip=0.0.0.0
 proxy_local_port=4567
@@ -15,7 +18,7 @@ proxy_local_port=4567
 # 客户端空闲超时（正整数，单位毫秒）。超时后可由新客户端接入，默认 60000。
 udp_client_idle_ms=60000
 
-# 对端代理
+# 旧版兼容字段。当前 UDP 模式忽略这两项，可省略。
 remote_proxy_ip=127.0.0.1
 remote_proxy_port=8081
 
