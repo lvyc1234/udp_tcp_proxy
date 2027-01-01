@@ -110,7 +110,7 @@ class Workspace extends StatefulWidget {
 }
 
 class _WorkspaceState extends State<Workspace> {
-  final editorKey = GlobalKey<SetupPageState>();
+  var editorKey = GlobalKey<SetupPageState>();
   final profiles = <Profile>[], logs = <LogEntry>[];
   _Page page = _Page.home, entry = _Page.home;
   bool v6 = false, secure = true, loading = true, blocked = false, lock = false;
@@ -210,7 +210,12 @@ class _WorkspaceState extends State<Workspace> {
     if (page == _Page.edit) return await editorKey.currentState?.canLeave() ?? true;
     if (page == _Page.pair) {
       if (!await confirm(context, '取消配对？', '本次打洞地址会失效。尚未保存的修改将被丢弃。', '取消配对')) return false;
-      await stop();
+      lock = true;
+      try {
+        await stop();
+      } finally {
+        lock = false;
+      }
     }
     return mounted;
   }
@@ -262,6 +267,8 @@ class _WorkspaceState extends State<Workspace> {
     if (!mounted) return;
     setState(() {
       if (page != _Page.pair && page != _Page.edit) entry = page;
+      // A new edit session must not inherit the prior draft's controllers or profile ID.
+      editorKey = GlobalKey<SetupPageState>();
       draft = p?.copy() ?? Profile(v6: v6, secure: secure);
       unsaved = p != null && p.id.isEmpty;
       page = _Page.edit;

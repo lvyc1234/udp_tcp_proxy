@@ -1361,8 +1361,6 @@ class DesktopSidebar extends StatelessWidget {
     final railWidth = (screen * .205).clamp(screen < 970 ? 183.0 : 205.0, 248.0).toDouble();
     final tight = railWidth < 222;
     final inset = tight ? 11.0 : 19.0;
-    final empty = page == 'home' && profiles.isEmpty;
-    final add = !empty && page != 'edit' && page != 'pair';
     return DecoratedBox(
       decoration: BoxDecoration(
         color: context.night ? const Color(0xff151f35) : const Color(0xfff9fbff),
@@ -1407,71 +1405,67 @@ class DesktopSidebar extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (add) ...[_createDesktop(onNew, stretch: true), const SizedBox(height: 18)],
+                  _createDesktop(onNew, stretch: true),
+                  const SizedBox(height: 18),
                   _nav(context, Icons.grid_view, '连接概览', onHome, page == 'home'),
                   const SizedBox(height: 2),
                   _nav(context, Icons.monitor_heart_outlined, '运行日志', onLogs, page == 'logs'),
                 ];
                 final footer = <Widget>[
                   Divider(height: 26, thickness: 1, color: context.line),
-                  if (!empty) _nav(context, Icons.input_rounded, '导入配置', onImport, false),
+                  _nav(context, Icons.input_rounded, '导入配置', onImport, false),
                   const SizedBox(height: 2),
                   _nav(context, Icons.settings_outlined, '设置', onSettings, page == 'settings'),
                 ];
                 final saved = <Widget>[
-                  if (page != 'home') ...[
-                    Divider(height: 32, thickness: 1, color: context.line),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 11, 12),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '我的连接',
-                              style: TextStyle(
-                                color: context.muted,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                              ),
+                  Divider(height: 32, thickness: 1, color: context.line),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 11, 12),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '我的连接',
+                            style: TextStyle(
+                              color: context.muted,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
                             ),
                           ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(8),
-                              color: Theme.of(context).scaffoldBackgroundColor,
-                            ),
-                            child: Text(
-                              '${profiles.length}',
-                              style: TextStyle(
-                                color: context.muted,
-                                fontSize: 12,
-                                fontFamily: 'Segoe UI',
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (profiles.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(
-                          '保存后在这里切换',
-                          style: TextStyle(color: context.muted, fontSize: 12),
                         ),
-                      ),
-                  ],
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                          ),
+                          child: Text(
+                            '${profiles.length}',
+                            style: TextStyle(
+                              color: context.muted,
+                              fontSize: 12,
+                              fontFamily: 'Segoe UI',
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ];
-                final showProfiles = page != 'home' && profiles.isNotEmpty;
-                if (box.maxHeight < 450 * context.textFactor) {
+                final hint = Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text('保存后在这里切换', style: TextStyle(color: context.muted, fontSize: 12)),
+                );
+                // Buttons and dividers keep their minimum height even at smaller font sizes.
+                if (box.maxHeight < 450 * context.textFactor.clamp(1.0, double.infinity)) {
                   return ListView(
+                    primary: false,
                     children: [
                       ...header,
                       ...saved,
-                      if (showProfiles)
-                        for (final profile in profiles) _profile(context, profile, tight),
+                      if (profiles.isEmpty) hint,
+                      for (final profile in profiles) _profile(context, profile, tight),
                       ...footer,
                     ],
                   );
@@ -1482,12 +1476,12 @@ class DesktopSidebar extends StatelessWidget {
                     ...header,
                     ...saved,
                     Expanded(
-                      child: showProfiles
-                          ? ListView.builder(
-                              itemCount: profiles.length,
-                              itemBuilder: (_, i) => _profile(context, profiles[i], tight),
-                            )
-                          : const SizedBox.shrink(),
+                      child: ListView.builder(
+                        primary: false,
+                        itemCount: profiles.isEmpty ? 1 : profiles.length,
+                        itemBuilder: (_, i) =>
+                            profiles.isEmpty ? hint : _profile(context, profiles[i], tight),
+                      ),
                     ),
                     ...footer,
                   ],

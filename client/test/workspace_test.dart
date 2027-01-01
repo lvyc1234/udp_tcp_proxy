@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:udp_tcp_proxy/dashboard.dart';
 import 'package:udp_tcp_proxy/main.dart';
 import 'package:udp_tcp_proxy/model.dart';
 
@@ -46,6 +47,69 @@ void main() {
       throwsFormatException,
     );
   });
+  testWidgets('sidebar New protects drafts and never overwrites the connection being edited', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1320, 880);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final original = Profile(id: 'saved', name: '原连接', port: 6301, manual: true, secure: false);
+    final store = _Store()
+      ..saved = jsonEncode({
+        'theme': 'light',
+        'v6': false,
+        'secure': false,
+        'profiles': [original],
+      });
+    final name = find.byKey(const ValueKey('setup.name'));
+    String input(String field) =>
+        tester.widget<TextField>(find.byKey(ValueKey('setup.$field'))).controller!.text;
+    Finder side(String label) =>
+        find.descendant(of: find.byType(DesktopSidebar), matching: find.text(label));
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(ProxyApp(vault: store));
+    await tester.pumpAndSettle();
+    await tap(side(original.title));
+    await tap(find.text('编辑连接'));
+    expect(input('name'), original.name);
+    await tester.enterText(name, '编辑草稿');
+    await tap(side('新建连接'));
+    await tap(find.text('继续编辑'));
+    expect(input('name'), '编辑草稿');
+    await tap(side('新建连接'));
+    await tap(find.text('放弃修改'));
+    expect(input('name'), isEmpty);
+    expect(input('port'), Profile().port.toString());
+
+    await tester.enterText(name, '新建草稿');
+    await tap(side('新建连接'));
+    await tap(find.text('继续编辑'));
+    expect(input('name'), '新建草稿');
+    await tap(side('新建连接'));
+    await tap(find.text('放弃修改'));
+    expect(input('name'), isEmpty);
+    await tester.enterText(name, '第二条连接');
+    await tester.enterText(find.byKey(const ValueKey('setup.pass')), 'local-test');
+    await tap(find.byKey(const ValueKey('setup.save')));
+    final saved = jsonDecode(store.saved!)['profiles'] as List;
+    expect(saved, hasLength(2));
+    expect(saved.first, original.toJson());
+    final added = Profile.fromJson(saved.last);
+    expect(added.id, isNotEmpty);
+    expect(added.id, isNot(original.id));
+    expect(added.title, '第二条连接');
+    expect(side(original.title), findsOneWidget);
+    expect(side(added.title), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final width in [390.0, 1320.0]) {
     testWidgets('save and reload a connection at $width', (tester) async {
       tester.view.devicePixelRatio = 1;

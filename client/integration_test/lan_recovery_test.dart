@@ -6,9 +6,12 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart' show AlertDialog;
+import 'package:udp_tcp_proxy/dashboard.dart';
 import 'package:udp_tcp_proxy/main.dart';
 import 'package:udp_tcp_proxy/model.dart';
 import 'package:udp_tcp_proxy/pair_page.dart';
+import 'package:udp_tcp_proxy/tools_pages.dart';
 
 class _Vault implements LocalVault {
   _Vault(this.entry);
@@ -52,7 +55,23 @@ void main() {
       fail('Timed out while waiting for the native client');
     }
 
+    final anchors = <String, Offset>{};
+    final desktop = tester.view.physicalSize.width / tester.view.devicePixelRatio >= 760;
+    Finder side(String label) =>
+        find.descendant(of: find.byType(DesktopSidebar), matching: find.text(label));
     Future<void> capture(String filename) async {
+      if (desktop) {
+        for (final label in ['新建连接', '连接概览', '运行日志', '我的连接', '导入配置', '设置']) {
+          final target = side(label);
+          expect(target, findsOneWidget, reason: '$filename / $label');
+          final position = tester.getTopLeft(target);
+          expect(
+            position,
+            anchors.putIfAbsent(label, () => position),
+            reason: '$filename / $label',
+          );
+        }
+      }
       final dir = Platform.environment['UTP_TEST_CAPTURES'];
       if (dir == null || dir.isEmpty) return;
       await tester.pump(const Duration(milliseconds: 320));
@@ -66,8 +85,8 @@ void main() {
       }
     }
 
-    Future<void> tap(String label) async {
-      final target = find.text(label).first;
+    Future<void> tap(String label, {bool sidebar = false}) async {
+      final target = sidebar ? side(label) : find.text(label).first;
       await tester.ensureVisible(target);
       await tester.tap(target);
       await tester.pump(const Duration(milliseconds: 320));
@@ -86,11 +105,26 @@ void main() {
 
     await display(null);
     await capture('home');
-    await tap('新建连接');
+    if (desktop) {
+      await tap('运行日志', sidebar: true);
+      await tester.pumpAndSettle();
+      expect(find.byType(LogsPage), findsOneWidget);
+      await capture('logs');
+      await tap('设置', sidebar: true);
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsOneWidget);
+      await capture('settings');
+      await tap('连接概览', sidebar: true);
+      await tester.pumpAndSettle();
+      expect(find.byType(HomePage), findsOneWidget);
+    }
+    await tap('新建连接', sidebar: desktop);
     await tester.pumpAndSettle();
     await capture('setup');
     await display(profile);
-    await tap(profile.title);
+    if (desktop) await capture('overview-saved');
+    await tap(profile.title, sidebar: desktop);
+    if (desktop) await capture('detail');
     await tap('开始配对');
     await wait(() => find.text('STUN 探测失败').evaluate().isNotEmpty);
     expect(packets, greaterThanOrEqualTo(3));
@@ -105,6 +139,25 @@ void main() {
     expect(page().session.attempt, 0);
     expect(packets, attempts);
     await capture('lan-pair');
+    if (desktop) {
+      final hole = page().session.localHole;
+      await tap('新建连接', sidebar: true);
+      await tester.pumpAndSettle();
+      await tap('取消');
+      await tester.pumpAndSettle();
+      expect(page().session.localHole, hole);
+      await tap('新建连接', sidebar: true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('取消配对')));
+      await wait(() => find.byKey(const ValueKey('setup.name')).evaluate().isNotEmpty);
+      expect(find.byType(PairPage), findsNothing);
+      expect(side(profile.title), findsOneWidget);
+      final released = await RawDatagramSocket.bind(
+        InternetAddress.loopbackIPv4,
+        int.parse(hole.split(':').last),
+      );
+      released.close();
+    }
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
