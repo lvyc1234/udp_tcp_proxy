@@ -1,4 +1,5 @@
 #include "worker.h"
+#include "socket_util.h"
 #include "Poco/Bugcheck.h"
 #include "session_info.h"
 
@@ -78,38 +79,23 @@ Worker::~Worker()
         delete m_addr;
         m_addr = nullptr;
     }
-    WorkerManager::EventType event_type = WorkerManager::EventType::NONE;
-    void*                    data       = nullptr;
-    int8_t*                  close_type = nullptr;
-    event_type                          = WorkerManager::EventType::NOTIFY_WORKER_CLOSE_ACTIVE;
-    data                                = m_worker_manager_task_event_info[event_type].data;
-    if (m_worker_manager_task_event_info[event_type].data != nullptr) {
-        close_type                                        = (int8_t*)m_worker_manager_task_event_info[event_type].data;
-        m_worker_manager_task_event_info[event_type].data = nullptr;
-        delete close_type;
-        close_type = nullptr;
+    // A cancelled init task still owns its socket or address.
+    auto* fd = static_cast<uv_os_sock_t*>(m_worker_manager_task_event_info[WorkerManager::INIT_UV_HANDLE_BY_FD].data);
+    if (fd) {
+        int32_t error = 0;
+        PocoSocketTransfer::CloseClientFd(*fd, error);
+        delete fd;
     }
-    event_type = WorkerManager::EventType::NOTIFY_WORKER_CLOSE_PASSIVE;
-    data       = m_worker_manager_task_event_info[event_type].data;
-    if (m_worker_manager_task_event_info[event_type].data != nullptr) {
-        close_type                                        = (int8_t*)m_worker_manager_task_event_info[event_type].data;
-        m_worker_manager_task_event_info[event_type].data = nullptr;
-        delete close_type;
-        close_type = nullptr;
-    }
-    event_type = WorkerManager::EventType::NOTIFY_WORKER_CLOSE_NOW;
-    data       = m_worker_manager_task_event_info[event_type].data;
-    if (m_worker_manager_task_event_info[event_type].data != nullptr) {
-        close_type                                        = (int8_t*)m_worker_manager_task_event_info[event_type].data;
-        m_worker_manager_task_event_info[event_type].data = nullptr;
-        delete close_type;
-        close_type = nullptr;
-    }
+    delete static_cast<Poco::Net::SocketAddress*>(
+        m_worker_manager_task_event_info[WorkerManager::INIT_UV_HANDLE_BY_ADDR].data);
 }
 
 int32_t Worker::Init(WorkerManager* worker_manager, SessionInfo* session_info)
 {
     int32_t err = 0;
+    if (!worker_manager) {
+        return UV_EINVAL;
+    }
     LOG_DEBUG("Worker::Init " << GetName() << ", worker_manager:" << worker_manager
                               << ", thread_index:" << worker_manager->GetThreadIndex() << ", this:" << this);
     if (!m_is_formal_worker && session_info == nullptr) {
@@ -228,68 +214,56 @@ int32_t Worker::SetCanWrite(Worker* worker, bool can_write)
 
 int64_t Worker::GetOutputToFrontPackage()
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_output_to_front_mutex);
-    return m_output_to_front_package;
+    return m_output_to_front_package.load(std::memory_order_relaxed);
 }
 int64_t Worker::GetOutputToFrontBytes()
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_output_to_front_mutex);
-    return m_output_to_front_bytes;
+    return m_output_to_front_bytes.load(std::memory_order_relaxed);
 }
 int64_t Worker::GetOutputToBackPackage()
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_output_to_back_mutex);
-    return m_output_to_back_package;
+    return m_output_to_back_package.load(std::memory_order_relaxed);
 }
 int64_t Worker::GetOutputToBackBytes()
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_output_to_back_mutex);
-    return m_output_to_back_bytes;
+    return m_output_to_back_bytes.load(std::memory_order_relaxed);
 }
 int64_t Worker::GetRecvFromFrontPackage()
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_output_to_front_mutex);
-    return m_recv_from_front_package;
+    return m_recv_from_front_package.load(std::memory_order_relaxed);
 }
 int64_t Worker::GetRecvFromFrontBytes()
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_output_to_front_mutex);
-    return m_recv_from_front_bytes;
+    return m_recv_from_front_bytes.load(std::memory_order_relaxed);
 }
 int64_t Worker::GetRecvFromBackPackage()
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_output_to_back_mutex);
-    return m_recv_from_back_package;
+    return m_recv_from_back_package.load(std::memory_order_relaxed);
 }
 int64_t Worker::GetRecvFromBackBytes()
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_output_to_back_mutex);
-    return m_recv_from_back_bytes;
+    return m_recv_from_back_bytes.load(std::memory_order_relaxed);
 }
 
 void Worker::AddOutputToFrontCount(int64_t bytes)
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_output_to_front_mutex);
-    ++m_output_to_front_package;
-    m_output_to_front_bytes += bytes;
+    m_output_to_front_package.fetch_add(1, std::memory_order_relaxed);
+    m_output_to_front_bytes.fetch_add(bytes, std::memory_order_relaxed);
 };
 void Worker::AddOutputToBackCount(int64_t bytes)
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_output_to_back_mutex);
-    ++m_output_to_back_package;
-    m_output_to_back_bytes += bytes;
+    m_output_to_back_package.fetch_add(1, std::memory_order_relaxed);
+    m_output_to_back_bytes.fetch_add(bytes, std::memory_order_relaxed);
 };
 void Worker::AddRecvFromFrontCount(int64_t bytes)
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_recv_from_front_mutex);
-    ++m_recv_from_front_package;
-    m_recv_from_front_bytes += bytes;
+    m_recv_from_front_package.fetch_add(1, std::memory_order_relaxed);
+    m_recv_from_front_bytes.fetch_add(bytes, std::memory_order_relaxed);
 };
 void Worker::AddRecvFromBackCount(int64_t bytes)
 {
-    std::lock_guard<std::mutex> lock_m_poll_set(m_recv_from_back_mutex);
-    ++m_recv_from_back_package;
-    m_recv_from_back_bytes += bytes;
+    m_recv_from_back_package.fetch_add(1, std::memory_order_relaxed);
+    m_recv_from_back_bytes.fetch_add(bytes, std::memory_order_relaxed);
 }
 
 void Worker::SetIsFormalWorker(ProxyNode* proxy_node)
@@ -395,68 +369,33 @@ void Worker::NotifyClose(int8_t _close_type)
         event_type = WorkerManager::EventType::NOTIFY_WORKER_CLOSE_NOW;
     } else {
         poco_assert(false);
+        return;
     }
-    WorkerManagerTaskEventInfo& event_info = m_worker_manager_task_event_info[event_type];
-    int8_t*                     close_type = new int8_t();
-    *close_type                            = _close_type;
-    event_info.data                        = close_type;
-    LOG_INFO("ERROR Worker::NotifyClose "
-                 << ", close_type:" << SessionInfo::GetSessionCloseTypeStr((SessionInfo::SessionCloseType)_close_type)
-                 << ", event_type:" << WorkerManager::GetEventTypeStr(event_type) << ", event_info:" << &event_info
-                 << ", &event_info.data:" << &event_info.data << ", event_info.data:" << event_info.data
-                 << ", this:" << this);
     AddUvAsyncEvent(event_type);
 }
 
 void Worker::UpdateTimer(bool add_timer)
 {
-    WorkerManagerTaskEventInfo& event_info = m_worker_manager_task_event_info[WorkerManager::EventType::ADD_TIMER];
-    event_info.data                        = &m_uv_timer;
-    AddUvAsyncEvent(WorkerManager::EventType::ADD_TIMER);
+    AddUvAsyncEvent(add_timer ? WorkerManager::ADD_TIMER : WorkerManager::REMOVE_TIMER);
 }
 
 void Worker::UpdateReadEvent(bool add_read)
 {
-    if (m_life_cycle >= Worker::LifeCycle::LINKED) {
-        return;
+    if (m_life_cycle <= Worker::LifeCycle::LINKED) {
+        AddUvAsyncEvent(add_read ? WorkerManager::ADD_READ : WorkerManager::REMOVE_READ);
     }
-    WorkerManager::EventType type = WorkerManager::EventType::REMOVE_READ;
-    if (add_read) {
-        type = WorkerManager::EventType::ADD_READ;
-    }
-    //{
-    //    if (type == WorkerManager::EventType::REMOVE_READ) {
-    //        return;
-    //    }
-    //    // LOG_INFO("Worker::UpdateReadEvent "
-    //    //              << GetName() << ", UpdateReadEvent:" << WorkerManager::GetEventTypeStr(type) << ", this:" <<
-    //    //              this);
-    //}
-    AddUvAsyncEvent(type);
 }
 
 void Worker::UpdateWriteEvent(bool add_write)
 {
-    if (m_life_cycle >= Worker::LifeCycle::LINKED) {
-        return;
+    if (m_life_cycle <= Worker::LifeCycle::LINKED) {
+        AddUvAsyncEvent(add_write ? WorkerManager::ADD_WRITE : WorkerManager::REMOVE_WRITE);
     }
-    WorkerManager::EventType type = WorkerManager::EventType::REMOVE_WRITE;
-    if (add_write) {
-        type = WorkerManager::EventType::ADD_WRITE;
-    }
-    {
-        if (type == WorkerManager::EventType::REMOVE_WRITE) {
-            return;
-        }
-    }
-    AddUvAsyncEvent(type);
 }
 
 int32_t Worker::OnNotifyCloseEvent(uv_loop_t* loop, int8_t _close_type)
 {
-    int32_t                     err = 0;
-    WorkerManagerTaskEventInfo& event_info =
-        m_worker_manager_task_event_info[WorkerManager::EventType::INIT_UV_HANDLE_BY_ADDR];
+    int32_t err = 0;
     SessionInfo::SessionCloseType close_type = (SessionInfo::SessionCloseType)_close_type;
     if (GetIsFormalWorker()) {
         LOG_DEBUG("Worker::OnNotifyCloseEvent " << GetName()
@@ -520,21 +459,6 @@ void Worker::UvTcpAllocReadBuffer(uv_handle_t* handle, size_t suggested_size, uv
     buf->len  = suggested_size;
 }
 
-void Worker::UvUdpAllocReadBuffer(uv_handle_t* handle, size_t suggested_size, uv_buf_t* buf)
-{
-    Worker* worker = reinterpret_cast<Worker*>(handle->data);
-    // if (worker->m_max_alloc < suggested_size) {
-    //     worker->m_max_alloc = suggested_size;
-    //     LOG_ERROR("Worker::UvUdpAllocReadBuffer "
-    //               << ", m_max_alloc:" << suggested_size << ", this:" << worker);
-    // }
-    if (suggested_size > worker->m_read_msg_pool->GetDefaultBufferSize()) {
-        suggested_size = worker->m_read_msg_pool->GetDefaultBufferSize();
-    }
-    buf->base = worker->m_read_msg_pool->CreateBuffer(suggested_size);
-    buf->len  = suggested_size;
-}
-
 void Worker::PollEventCb(uv_poll_t* handle, int status, int events)
 {
     Worker* worker = reinterpret_cast<Worker*>(handle->data);
@@ -562,31 +486,6 @@ void Worker::TcpReadEventCb(uv_stream_t* stream, ssize_t nread, const uv_buf_t* 
     msg_info->message_pool = worker->m_read_msg_pool;
     worker->OnRead(msg_info);
 }
-void Worker::UdpReadEventCb(uv_udp_t* handle, ssize_t nread, const uv_buf_t* buf, const struct sockaddr* addr,
-                            unsigned flags)
-{
-    if (!handle->data) {
-        return;
-    }
-    Worker* worker = reinterpret_cast<Worker*>(handle->data);
-    if (!buf || !buf->base) {
-        // A failed Windows zero-byte read can stop receiving before libuv
-        // asks for a buffer. Do not put a null buffer into the message pool.
-        if (nread < 0) {
-            MsgInfo error(worker, nullptr, static_cast<int32_t>(nread), 0);
-            worker->OnRead(&error);
-        }
-        return;
-    }
-    MsgInfo* msg_info      = worker->m_read_msg_pool->GetEmptyMsg(buf->base, nread, true);
-    msg_info->events       = flags;
-    msg_info->owner        = worker;
-    msg_info->user_data    = handle;
-    msg_info->max_size     = worker->m_read_msg_pool->GetDefaultBufferSize();
-    msg_info->message_pool = worker->m_read_msg_pool;
-    msg_info->addr         = addr;
-    worker->OnRead(msg_info);
-}
 void Worker::TcpWriteFinishEventCb(uv_write_t* req, int status)
 {
     MsgInfo* msg_info = reinterpret_cast<MsgInfo*>(req->data);
@@ -595,16 +494,6 @@ void Worker::TcpWriteFinishEventCb(uv_write_t* req, int status)
     worker->OnWrite(msg_info);
     delete req;
 }
-void Worker::UdpWriteFinishEventCb(uv_udp_send_t* req, int status)
-{
-    MsgInfo* msg_info   = reinterpret_cast<MsgInfo*>(req->data);
-    msg_info->status    = status;
-    msg_info->user_data = req;
-    Worker* worker      = reinterpret_cast<Worker*>(msg_info->owner);
-    worker->OnWrite(msg_info);
-    delete req;
-}
-
 void Worker::UvHandleCloseEventCb(uv_handle_t* handle)
 {
     Worker* worker = reinterpret_cast<Worker*>(handle->data);
@@ -616,39 +505,16 @@ void Worker::UvHandleCloseEventCb(uv_handle_t* handle)
 
 void Worker::AddUvAsyncEvent(WorkerManager::EventType type)
 {
-    if (type < WorkerManager::EventType::NONE || type >= WorkerManager::EventType::EVENT_TYPE_COUNT) {
-        LOG_ERROR("Worker::AddUvAsyncEvent fail type:" << type << ", " << m_worker_manager->GetEventTypeStr(type));
+    if (type <= WorkerManager::EventType::NONE || type >= WorkerManager::EventType::EVENT_TYPE_COUNT) {
+        LOG_ERROR("Worker::AddUvAsyncEvent fail type:" << type);
         return;
-    }
-    //{
-    //    LOG_INFO("Worker::AddUvAsyncEvent type:" << type << ", " << m_worker_manager->GetEventTypeStr(type)
-    //                                                 << ", event_info:" << &m_worker_manager_task_event_info[type]
-    //                                                 << ", worker_manager:" << m_worker_manager
-    //                                                 << ", worker_name:" << GetName() << ", worker:" << this);
-    //}
-    if (type == WorkerManager::EventType::ADD_TIMER) {
-        int a = 0;
-    }
-    {
-        if (type >= WorkerManager::EventType::NOTIFY_WORKER_CLOSE_ACTIVE
-            && type <= WorkerManager::EventType::NOTIFY_WORKER_CLOSE_NOW) {
-            WorkerManagerTaskEventInfo& event_info = m_worker_manager_task_event_info[type];
-            poco_assert(event_info.data);
-            LOG_INFO("Worker::AddUvAsyncEvent "
-                         << ", type:" << WorkerManager::GetEventTypeStr(type) << ", event_info:" << &event_info
-                         << ", m_worker_manager:" << m_worker_manager);
-            int a = 0;
-        }
     }
     m_worker_manager->AddUvAsyncTask(&m_worker_manager_async_event_info[type]);
 }
 
 void Worker::StartTime()
 {
-    UvAsyncEventInfo& timer_event_info = m_worker_manager_async_event_info[WorkerManager::EventType::ADD_TIMER];
-    // m_uv_timer                         = new uv_timer_t();
-    // timer_event_info.data              = m_uv_timer;
-    AddUvAsyncEvent(WorkerManager::EventType::ADD_TIMER);
+    UpdateTimer(true);
 }
 
 void Worker::OnTime(uv_timer_t* handle, int64_t now_time)
@@ -657,31 +523,16 @@ void Worker::OnTime(uv_timer_t* handle, int64_t now_time)
         return;
     }
     m_last_print_time               = now_time;
-    int64_t curr_output_front_pkg   = 0;
-    int64_t curr_output_back_pkg    = 0;
-    int64_t curr_recv_front_pkg     = 0;
-    int64_t curr_recv_back_pkg      = 0;
-    int64_t curr_output_front_bytes = 0;
-    int64_t curr_output_back_bytes  = 0;
-    int64_t curr_recv_front_bytes   = 0;
-    int64_t curr_recv_back_bytes    = 0;
-    // 读取当前统计值(拷贝到局部变量，避免多线程下的中间状态)
-    {
-        std::lock_guard<std::mutex> lock_output_to_front_mutex(m_output_to_front_mutex);
-        std::lock_guard<std::mutex> lock_output_to_back_mutex(m_output_to_back_mutex);
-        std::lock_guard<std::mutex> lock_recv_from_front_mutex(m_recv_from_front_mutex);
-        std::lock_guard<std::mutex> lock_recv_from_back_mutex(m_recv_from_back_mutex);
-        curr_output_front_pkg   = m_output_to_front_package;
-        curr_output_back_pkg    = m_output_to_back_package;
-        curr_recv_front_pkg     = m_recv_from_front_package;
-        curr_recv_back_pkg      = m_recv_from_back_package;
-        curr_output_front_bytes = m_output_to_front_bytes;
-        curr_output_back_bytes  = m_output_to_back_bytes;
-        curr_recv_front_bytes   = m_recv_from_front_bytes;
-        curr_recv_back_bytes    = m_recv_from_back_bytes;
-    }
+    // Statistics only. No ordering with other worker state is required.
+    const int64_t curr_output_front_pkg   = m_output_to_front_package.load(std::memory_order_relaxed);
+    const int64_t curr_output_back_pkg    = m_output_to_back_package.load(std::memory_order_relaxed);
+    const int64_t curr_recv_front_pkg     = m_recv_from_front_package.load(std::memory_order_relaxed);
+    const int64_t curr_recv_back_pkg      = m_recv_from_back_package.load(std::memory_order_relaxed);
+    const int64_t curr_output_front_bytes = m_output_to_front_bytes.load(std::memory_order_relaxed);
+    const int64_t curr_output_back_bytes  = m_output_to_back_bytes.load(std::memory_order_relaxed);
+    const int64_t curr_recv_front_bytes   = m_recv_from_front_bytes.load(std::memory_order_relaxed);
+    const int64_t curr_recv_back_bytes    = m_recv_from_back_bytes.load(std::memory_order_relaxed);
 
-    // 计算每秒增量(当前值 - 上一次记录值)
     int64_t delta_output_front_pkg = curr_output_front_pkg - m_last_output_to_front_package;
     int64_t delta_output_back_pkg  = curr_output_back_pkg - m_last_output_to_back_package;
     int64_t delta_recv_front_pkg   = curr_recv_front_pkg - m_last_recv_from_front_package;

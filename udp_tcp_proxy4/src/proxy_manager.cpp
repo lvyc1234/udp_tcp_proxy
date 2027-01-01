@@ -144,8 +144,11 @@ void ProxyManager::RemoveProxyNode(ProxyNode* proxy_node)
         m_consumer_proxys[proxy_node->GetProxyType()].erase(it);
     }
 
-    std::lock_guard<std::mutex> lock(m_wait_delete_proxy_nodes_mutex);
-    m_wait_delete_proxy_nodes.emplace(now + 1000, proxy_node);
+    {
+        std::lock_guard<std::mutex> lock(m_wait_delete_proxy_nodes_mutex);
+        m_wait_delete_proxy_nodes.emplace(now + 1000, proxy_node);
+    }
+    WakeLoop();
 }
 
 WorkerManager* ProxyManager::GetNextWorkerManager()
@@ -180,7 +183,7 @@ std::string ProxyManager::GenerateSessionUid()
 
 int32_t ProxyManager::Start()
 {
-    int err = StartLoop(this, 1000, 3000);
+    int err = StartLoop(this);
     if (!err) {
         ThreadUtil::setThreadName(m_thread, "ProxyManager");
     }
@@ -189,18 +192,19 @@ int32_t ProxyManager::Start()
 
 void ProxyManager::OnAsync(uv_async_t* handle)
 {
-    ProxyManagerUvAsyncEventInfo*                     async_event_info = nullptr;
-    std::unordered_set<ProxyManagerUvAsyncEventInfo*> uv_async_event_set;
-    SwapValidUvAsyncTask(uv_async_event_set);
-    for (auto it = uv_async_event_set.begin(); it != uv_async_event_set.end(); ++it) {
-        async_event_info = *it;
-        // LOG_INFO("ProxyManager::OnAsyn type:"
-        //              << async_event_info->type << ", " << GetEventTypeStr(async_event_info->type)
-        //              << ", event_info:" << async_event_info << ", worker_manager:" << this << ", worker_name:"
-        //              << async_event_info->worker->GetName() << ", worker:" << async_event_info->worker);
+    // Only arm the retirement timer when there is work. All timer operations
+    // stay on this loop, including when a worker thread removes a node.
+    if (!m_uv_timer) {
+        std::lock_guard<std::mutex> lock(m_wait_delete_proxy_nodes_mutex);
+        if (!m_wait_delete_proxy_nodes.empty()) {
+            StartTimerUv(handle->loop, 1000, 1000);
+        }
+    }
+    while (auto* event = NextUvAsyncTask()) {
+        std::unique_ptr<ProxyManagerUvAsyncEventInfo> async_event_info(event);
         if (async_event_info->proxy_node == nullptr) {
             LOG_ERROR("ProxyManager::OnAsync async_event_info->proxy_node is nullptr "
-                      << ", async_event_info:" << async_event_info << ", type:" << async_event_info->type
+                      << ", async_event_info:" << event << ", type:" << async_event_info->type
                       << ", this:" << this);
             poco_assert(false);
             continue;
@@ -208,10 +212,6 @@ void ProxyManager::OnAsync(uv_async_t* handle)
         switch (async_event_info->type) {
             case ProxyManager::DELETE_SESSION_INFO: {
                 async_event_info->proxy_node->OnDeleteSessionInfoAsyncEvent(&m_uv_loop, async_event_info->data);
-                async_event_info->proxy_node = nullptr;
-                async_event_info->data       = nullptr;
-                delete async_event_info;
-                async_event_info = nullptr;
                 break;
             }
             default: {
@@ -318,7 +318,11 @@ void ProxyManager::OnTime(uv_timer_t* handle, int64_t now_time)
         {
             std::lock_guard<std::mutex> lock(m_wait_delete_proxy_nodes_mutex);
             auto it = m_wait_delete_proxy_nodes.begin();
-            if (it == m_wait_delete_proxy_nodes.end() || it->first > now_time) {
+            if (it == m_wait_delete_proxy_nodes.end()) {
+                StopTimerUv(handle->loop);
+                break;
+            }
+            if (it->first > now_time) {
                 break;
             }
             node = it->second;

@@ -3,6 +3,7 @@
 #include <cstring>
 #include <iomanip>
 #include <mutex>
+#include <limits>
 #include <sstream>
 
 #include <sodium.h>
@@ -30,11 +31,15 @@ void CryptoUtil::CryptoKeypair(std::string& pk, std::string& sk)
     crypto_kx_keypair((unsigned char*)pk.data(), (unsigned char*)sk.data());
 }
 
-void CryptoUtil::DeriveSessionKey(std::string& rx, std::string& tx, const std::string& my_pk, const std::string& my_sk,
+bool CryptoUtil::DeriveSessionKey(std::string& rx, std::string& tx, const std::string& my_pk, const std::string& my_sk,
                                   const std::string& peer_pk, bool is_client)
 {
     InitSodiumOnce();
 
+    if (my_pk.size() != crypto_kx_PUBLICKEYBYTES || my_sk.size() != crypto_kx_SECRETKEYBYTES ||
+        peer_pk.size() != crypto_kx_PUBLICKEYBYTES) {
+        return false;
+    }
     rx.resize(crypto_kx_SESSIONKEYBYTES);
     tx.resize(crypto_kx_SESSIONKEYBYTES);
 
@@ -48,6 +53,12 @@ void CryptoUtil::DeriveSessionKey(std::string& rx, std::string& tx, const std::s
                                             (const unsigned char*)my_pk.data(), (const unsigned char*)my_sk.data(),
                                             (const unsigned char*)peer_pk.data());
     }
+    if (ret != 0) {
+        rx.clear();
+        tx.clear();
+        return false;
+    }
+    return true;
 }
 
 // generate a key pair from a custom string
@@ -95,44 +106,14 @@ std::string CryptoUtil::Bytes2HexString(const char* buffer, const int32_t& len)
 
 std::string CryptoUtil::HexString2Bytes(const std::string& hex)
 {
-    if (hex.empty()) {
-        return "";
+    if (hex.size() < 2) {
+        return {};
     }
-
-    std::string bytes;
-    bytes.reserve(hex.size() / 2);
-    int size = 0;
-
-    for (size_t i = 0; i < hex.size(); i += 2) {
-        unsigned char byte = 0;
-        char          high = hex[i];
-        char          low  = hex[i + 1];
-
-        if (high >= '0' && high <= '9') {
-            byte = (byte << 4) | (high - '0');
-        } else if (high >= 'a' && high <= 'f') {
-            byte = (byte << 4) | (high - 'a' + 10);
-        } else if (high >= 'A' && high <= 'F') {
-            byte = (byte << 4) | (high - 'A' + 10);
-        } else if (high == ' ') {
-            --i;
-            continue;
-        } else {
-            return "";
-        }
-
-        if (low >= '0' && low <= '9') {
-            byte = (byte << 4) | (low - '0');
-        } else if (low >= 'a' && low <= 'f') {
-            byte = (byte << 4) | (low - 'a' + 10);
-        } else if (low >= 'A' && low <= 'F') {
-            byte = (byte << 4) | (low - 'A' + 10);
-        } else {
-            return "";
-        }
-
-        bytes.push_back(byte);
-        ++size;
+    std::string bytes(hex.size() / 2, '\0');
+    size_t size = 0;
+    if (sodium_hex2bin(reinterpret_cast<unsigned char*>(bytes.data()), bytes.size(), hex.data(), hex.size(),
+                       " \t\r\n", &size, nullptr) != 0) {
+        return {};
     }
     bytes.resize(size);
     return bytes;
@@ -150,59 +131,37 @@ std::string CryptoUtil::Decrypt(const std::string& key, const std::string& ciphe
 
 std::string CryptoUtil::Encrypt(const std::string& key, const unsigned char* plain, int32_t len)
 {
-    InitSodiumOnce();
-
-    unsigned char nonce[crypto_aead_xchacha20poly1305_ietf_NPUBBYTES];
-    randombytes_buf(nonce, sizeof nonce);
-
-    std::string cipher;
-    cipher.resize(crypto_aead_xchacha20poly1305_ietf_ABYTES + len + sizeof nonce);
-
-    unsigned long long cipher_len;
-
-    // nonce || ciphertext
-    memcpy(&cipher[0], nonce, sizeof nonce);
-
-    crypto_aead_xchacha20poly1305_ietf_encrypt((unsigned char*)cipher.data() + sizeof nonce, &cipher_len, plain, len,
-                                               nullptr, 0, nullptr, nonce, (const unsigned char*)key.data());
-
-    cipher.resize(sizeof nonce + cipher_len);
+    if (len < 0 || len > (std::numeric_limits<int32_t>::max)() - AEAD_OVERHEAD) {
+        return {};
+    }
+    int32_t size = len + AEAD_OVERHEAD;
+    std::string cipher(size, '\0');
+    if (!Encrypt(key, plain, len, reinterpret_cast<unsigned char*>(cipher.data()), size)) {
+        return {};
+    }
+    cipher.resize(size);
     return cipher;
 }
 
 std::string CryptoUtil::Decrypt(const std::string& key, const unsigned char* cipher, int32_t len)
 {
-    InitSodiumOnce();
-
-    const unsigned char* c = cipher + crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
-
-    size_t c_len = len - crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
-
-    std::string plain;
-    plain.resize(c_len);
-
-    unsigned long long plain_len;
-
-    int ret = crypto_aead_xchacha20poly1305_ietf_decrypt((unsigned char*)plain.data(), &plain_len, nullptr, c, c_len,
-                                                         nullptr, 0, cipher, (const unsigned char*)key.data());
-
-    if (ret != 0) {
-        return "";
+    if (len < AEAD_OVERHEAD) {
+        return {};
     }
-
-    plain.resize(plain_len);
+    int32_t size = len - AEAD_OVERHEAD;
+    std::string plain(size == 0 ? 1 : size, '\0');
+    if (!Decrypt(key, cipher, len, reinterpret_cast<unsigned char*>(plain.data()), size)) {
+        return {};
+    }
+    plain.resize(size);
     return plain;
 }
 
 bool CryptoUtil::Encrypt(const std::string& key, const unsigned char* plain, int32_t len, unsigned char* out,
                          int32_t& out_len)
 {
-    InitSodiumOnce();
-    if (out_len < len + crypto_aead_xchacha20poly1305_ietf_ABYTES + crypto_aead_xchacha20poly1305_ietf_NPUBBYTES) {
-        return false;
-    }
-
-    if (!out || len < 0) {
+    if (!plain || !out || len < 0 || key.size() != crypto_aead_xchacha20poly1305_ietf_KEYBYTES ||
+        out_len < AEAD_OVERHEAD || len > out_len - AEAD_OVERHEAD) {
         return false;
     }
     InitSodiumOnce();
@@ -234,12 +193,8 @@ bool CryptoUtil::Encrypt(const std::string& key, const unsigned char* plain, int
 bool CryptoUtil::Decrypt(const std::string& key, const unsigned char* cipher, int32_t len, unsigned char* out,
                          int32_t& out_len)
 {
-    InitSodiumOnce();
-    if (out_len < len - crypto_aead_xchacha20poly1305_ietf_ABYTES - crypto_aead_xchacha20poly1305_ietf_NPUBBYTES) {
-        return false;
-    }
-
-    if (!cipher || !out || len <= crypto_aead_xchacha20poly1305_ietf_NPUBBYTES) {
+    if (!cipher || !out || len < AEAD_OVERHEAD || key.size() != crypto_aead_xchacha20poly1305_ietf_KEYBYTES ||
+        out_len < len - AEAD_OVERHEAD) {
         return false;
     }
     InitSodiumOnce();

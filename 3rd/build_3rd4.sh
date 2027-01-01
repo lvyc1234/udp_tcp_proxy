@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-BUILD_TYPE_RAW="${1}"
+BUILD_TYPE_RAW="${1:-}"
 
 if [[ -z "$BUILD_TYPE_RAW" ]]; then
     BUILD_TYPE="Debug"
@@ -14,7 +15,9 @@ else
     exit 1
 fi
 
-ROOT_DIR="$(pwd)"
+unset CDPATH
+cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")"
+ROOT_DIR="$PWD"
 os=$(uname -s)
 case "$os" in
     MINGW*|MSYS*|CYGWIN*)
@@ -81,7 +84,9 @@ if [[ "$os" == "Darwin" ]]; then
 else
     core_num=$(nproc)
 fi
-use_core_num="$core_num"
+if [[ ! "$core_num" =~ ^[1-9][0-9]*$ ]]; then
+    core_num=1
+fi
 
 global_start=$(date +%s)
 
@@ -110,7 +115,7 @@ build_libsodium() {
     mkdir -p tmp || exit
     export TMPDIR="$(pwd)/tmp"
 
-    chmod 755 ./configure
+    chmod u+x ./configure
     local configure_param=(
         --enable-static
         --disable-shared
@@ -128,7 +133,7 @@ build_libsodium() {
     configure_param+=("CFLAGS=$m_cflags")
 
     ./configure "${configure_param[@]}"
-    make -j"$use_core_num"
+    make -j"$core_num"
     cp src/libsodium/.libs/libsodium.a "$OUT_DIR"
     cd "$ROOT_DIR" || exit
     libsodium_cost=$(( $(date +%s) - t0 ))
@@ -142,18 +147,13 @@ build_libuv() {
     mkdir -p build-cmake || exit
     cd build-cmake || exit
 
-    local cmake_param=(
-        -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
-        -DBUILD_SHARED_LIBS=OFF
-    )
-    if [[ "${MY_PLATFORM}" == "Termux" ]]; then
-        cmake_param+=("-DBUILD_TESTING=OFF")
-    fi
-    cmake_param+=("-DCMAKE_CXX_FLAGS=\"-g\"")
+    cmake -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+        -DLIBUV_BUILD_SHARED=OFF \
+        -DBUILD_TESTING=OFF \
+        -DCMAKE_C_FLAGS=-g \
+        ..
 
-    cmake "${cmake_param[@]}" ..
-
-    make -j"$use_core_num"
+    make -j"$core_num"
     cp libuv.a "$OUT_DIR"
     cd "$ROOT_DIR" || exit
     libuv_cost=$(( $(date +%s) - t0 ))
@@ -179,6 +179,7 @@ build_log4cplus() {
             m_cflags="-O0 -g"
         fi
         configure_param+=("CFLAGS=$m_cflags")
+        chmod u+x ./configure
         ./configure "${configure_param[@]}"
         target=".libs/liblog4cplus.a"
     else
@@ -187,10 +188,11 @@ build_log4cplus() {
 
         cmake -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
             -DBUILD_SHARED_LIBS=OFF \
+            -DWITH_UNIT_TESTS=OFF \
             -DCMAKE_CXX_FLAGS="-g" \
             ..
     fi
-    make -j"$use_core_num"
+    make -j"$core_num"
     if [[ "$BUILD_TYPE" == "Release" ]]; then
         cp "$target" "$OUT_DIR"/liblog4cplusS.a
     else
@@ -201,7 +203,7 @@ build_log4cplus() {
 }
 
 build_poco() {
-    use_core_num=$((core_num - 1))
+    local use_core_num=$((core_num > 1 ? core_num - 1 : 1))
     local t0
     t0=$(date +%s)
     unzip -o poco-1.14.2-all.zip -d "$CACHE_DIR"
@@ -218,7 +220,6 @@ build_poco() {
     cp lib/* "$OUT_DIR"
     cd "$ROOT_DIR" || exit
     poco_cost=$(( $(date +%s) - t0 ))
-    use_core_num=$core_num
 }
 
 mkdir -p "$OUT_DIR" || exit
@@ -228,8 +229,6 @@ build_libsodium
 build_libuv
 build_log4cplus
 build_poco
-
-chmod 777 "$OUT_DIR"/*
 
 global_end=$(date +%s)
 global_cost=$((global_end - global_start))

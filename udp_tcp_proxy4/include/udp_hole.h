@@ -37,7 +37,7 @@ public:
 
 private:
     int32_t Recv(int32_t err, char* buffer, int len, const Poco::Net::SocketAddress& remote);
-    void    SendHole();
+    bool    SendHole();
     void    Stop();
 
     Poco::Net::SocketAddress m_remote_addr;

@@ -2,10 +2,49 @@
 #include "socket_util.h"
 #include "udp_worker.h"
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 
 namespace {
+// Without RECVMMSG the read callback finishes before the buffer is reused.
+// The socket and its buffer both live through uv_close.
+struct UdpSocket final : uv_udp_t
+{
+    UdpSocket() : uv_udp_t{} {}
+    char buffer[65536];
+};
+
+void AllocateBuffer(uv_handle_t* handle, size_t, uv_buf_t* buf)
+{
+    auto* socket = static_cast<UdpSocket*>(reinterpret_cast<uv_udp_t*>(handle));
+    *buf = uv_buf_init(socket->buffer, sizeof(socket->buffer));
+}
+
+void ReleaseSocket(uv_handle_t* handle)
+{
+    delete static_cast<UdpSocket*>(reinterpret_cast<uv_udp_t*>(handle));
+}
+
+bool SameEndpoint(const sockaddr* a, const sockaddr* b)
+{
+    if (a->sa_family != b->sa_family) {
+        return false;
+    }
+    if (a->sa_family == AF_INET) {
+        const auto* left = reinterpret_cast<const sockaddr_in*>(a);
+        const auto* right = reinterpret_cast<const sockaddr_in*>(b);
+        return left->sin_port == right->sin_port && left->sin_addr.s_addr == right->sin_addr.s_addr;
+    }
+    if (a->sa_family == AF_INET6) {
+        const auto* left = reinterpret_cast<const sockaddr_in6*>(a);
+        const auto* right = reinterpret_cast<const sockaddr_in6*>(b);
+        return left->sin6_port == right->sin6_port && left->sin6_scope_id == right->sin6_scope_id &&
+               std::memcmp(&left->sin6_addr, &right->sin6_addr, sizeof(left->sin6_addr)) == 0;
+    }
+    return false;
+}
+
 // uv_udp_send can outlive both the read buffer and the worker on shutdown.
 struct PendingDatagram
 {
@@ -15,6 +54,9 @@ struct PendingDatagram
 
     PendingDatagram(const uint8_t* data, int len) : payload(data, data + len)
     {
+        if (payload.empty()) {
+            payload.push_back(0); // Keep a valid base pointer for a zero-length datagram.
+        }
         buf = uv_buf_init(reinterpret_cast<char*>(payload.data()), len);
         request.data = this;
     }
@@ -29,17 +71,8 @@ struct PendingDatagram
 };
 }
 
-UdpWorker::UdpWorker(uv_udp_t* uv_handle, const Poco::Net::SocketAddress& peer_address) :
-  Worker(reinterpret_cast<uv_handle_t*>(uv_handle)), m_peer_address(peer_address)
+UdpWorker::UdpWorker(const Poco::Net::SocketAddress& peer_address) : Worker(nullptr), m_peer_address(peer_address)
 {}
-
-UdpWorker::~UdpWorker()
-{
-    // Construction can fail before libuv has taken ownership.
-    if (!m_initialized) {
-        delete Socket();
-    }
-}
 
 int32_t UdpWorker::Init(WorkerManager* worker_manager, SessionInfo* session_info)
 {
@@ -49,16 +82,19 @@ int32_t UdpWorker::Init(WorkerManager* worker_manager, SessionInfo* session_info
         return rc;
     }
     m_wait_send_byte_max = MB * 10;
-    InitReadMsgPool(1);
     InitWriteTask(1);
     return 0;
 }
 
 int UdpWorker::InitSocket(uv_loop_t* loop)
 {
-    int rc = uv_udp_init(loop, Socket());
+    if (m_uv_handle) {
+        return UV_EALREADY;
+    }
+    auto socket = std::make_unique<UdpSocket>();
+    int rc = uv_udp_init(loop, socket.get());
     if (rc == 0) {
-        m_initialized = true;
+        m_uv_handle = reinterpret_cast<uv_handle_t*>(static_cast<uv_udp_t*>(socket.release()));
         m_uv_handle->data = this;
     }
     return rc;
@@ -76,6 +112,8 @@ int UdpWorker::OpenTunnel(uv_loop_t* loop, uv_os_sock_t fd, const std::string& h
         return rc;
     }
     m_handshake = handshake;
+    m_tunnel_start_ms = uv_now(loop);
+    m_can_repeat_ack = !handshake.empty();
     return 0;
 }
 
@@ -101,114 +139,136 @@ int UdpWorker::OpenLocal(uv_loop_t* loop, bool producer, int32_t idle_ms)
 
 int UdpWorker::StartReceiving()
 {
-    if (!m_initialized) {
+    if (!m_uv_handle) {
         return UV_EINVAL;
     }
     int size = 2 * MB;
     uv_send_buffer_size(m_uv_handle, &size);
     size = 2 * MB;
     uv_recv_buffer_size(m_uv_handle, &size);
-    return uv_udp_recv_start(Socket(), UvUdpAllocReadBuffer, UdpReadEventCb);
+    return uv_udp_recv_start(Socket(), AllocateBuffer, OnDatagram);
 }
 
 void UdpWorker::CloseSocket()
 {
-    if (!m_initialized) {
+    if (!m_uv_handle) {
         return;
     }
     StopTimerUv(m_uv_handle->loop);
     uv_udp_recv_stop(Socket());
     m_uv_handle->data = nullptr;
-    uv_close(m_uv_handle, [](uv_handle_t* handle) { delete reinterpret_cast<uv_udp_t*>(handle); });
+    uv_close(m_uv_handle, ReleaseSocket);
     m_uv_handle = nullptr;
-    m_initialized = false;
 }
 
-void UdpWorker::ExpireClient(int64_t now)
+void UdpWorker::ExpireClient(uint64_t now)
 {
     // The mapping owns no socket. Check expiry before either direction uses it.
     if (m_has_client && now >= m_client_deadline) {
         m_has_client = false;
-        m_peer_address = Poco::Net::SocketAddress();
     }
 }
 
-int UdpWorker::Forward(MsgInfo& message)
+bool UdpWorker::HandleLateHandshake(const uint8_t* data, int len)
 {
-    const int len = message.buffer_size;
-    if (len < 0) {
-        LOG_WARN("UDP receive failed: " << uv_strerror(len));
-        // Some platforms stop the reader after an asynchronous socket error.
-        int rc = uv_udp_recv_start(Socket(), UvUdpAllocReadBuffer, UdpReadEventCb);
+    if (len != 10 || m_handshake.size() != 10) {
+        return false;
+    }
+    const auto elapsed = uv_now(m_uv_handle->loop) - m_tunnel_start_ms;
+    if (elapsed >= 3000 || std::memcmp(data, m_handshake.data(), 4) != 0) {
+        return false;
+    }
+    const char* peer = m_handshake.data() + 4;
+    const char* local = peer + 3;
+    if (std::memcmp(data + 4, peer, 3) == 0 && std::memcmp(data + 7, local, 3) == 0) {
+        // The two final acknowledgements can be lost together. Answer a
+        // delayed retry once, before data arrives, without an echo loop.
+        if (m_can_repeat_ack && elapsed >= 500) {
+            m_can_repeat_ack = false;
+            auto ack = m_handshake;
+            std::swap_ranges(ack.begin() + 4, ack.begin() + 7, ack.begin() + 7);
+            Send(reinterpret_cast<const uint8_t*>(ack.data()), len);
+        }
+        return true;
+    }
+    // Discard a late greeting or an acknowledgement reflected by older peers.
+    return (std::memcmp(data + 4, peer, 3) == 0 && std::memcmp(data + 7, "000", 3) == 0) ||
+           (std::memcmp(data + 4, local, 3) == 0 && std::memcmp(data + 7, peer, 3) == 0);
+}
+
+void UdpWorker::OnDatagram(uv_udp_t* handle, ssize_t nread, const uv_buf_t* buf, const sockaddr* addr, unsigned flags)
+{
+    auto* self = static_cast<UdpWorker*>(handle->data);
+    if (!self || self->m_commit_close_uv) {
+        return;
+    }
+    if (nread < 0) {
+        // On Windows a socket error can stop reads before buffer allocation.
+        LOG_WARN("UDP receive failed: " << uv_strerror(static_cast<int>(nread)));
+        int rc = uv_udp_recv_start(handle, AllocateBuffer, OnDatagram);
         if (rc < 0 && rc != UV_EALREADY) {
             LOG_ERROR("Cannot resume UDP receive: " << uv_strerror(rc));
         }
-        return len;
+        return;
     }
-    if (len == 0 || !message.addr || (message.events & UV_UDP_PARTIAL)) {
-        return 0;
+    // With a source address, zero bytes is a real UDP datagram.
+    if (!addr || !buf || !buf->base || (flags & UV_UDP_PARTIAL)) {
+        return;
     }
-    auto data = reinterpret_cast<const uint8_t*>(message.buffer);
-    Poco::Net::SocketAddress sender;
+    MsgInfo message(self, buf->base, static_cast<int32_t>(nread), static_cast<int32_t>(buf->len));
+    message.addr = addr;
+    self->OnRead(&message);
+}
+
+int32_t UdpWorker::OnRead(MsgInfo* message)
+{
+    const int len = message->buffer_size;
+    const auto* data = reinterpret_cast<const uint8_t*>(message->buffer);
     if (m_is_front) {
-        if (!GetIsFormalWorker() &&
-            (!PocoSocketTransfer::SockaddrToPoco(message.addr, sender) || sender != m_peer_address)) {
+        if ((!GetIsFormalWorker() && !SameEndpoint(message->addr, m_peer_address.addr())) ||
+            HandleLateHandshake(data, len)) {
             return 0;
         }
-        // The final punch acknowledgement may still be in the socket queue.
-        if (!m_handshake.empty()) {
-            if (m_handshake.size() == static_cast<size_t>(len) &&
-                std::memcmp(m_handshake.data(), data, len) == 0) {
-                return 0;
-            }
-            m_handshake.clear();
-        }
+        m_can_repeat_ack = false;
         AddRecvFromFrontCount(len);
-        int rc = OutputDataToBack(data, len);
-        if (rc > 0) {
+        const int rc = OutputDataToBack(data, len);
+        if (rc == len) {
             AddOutputToBackCount(rc);
         }
         return rc;
     }
 
+    const uint64_t now = uv_now(m_uv_handle->loop);
     if (m_client_idle_ms > 0) {
-        ExpireClient(GetCurrentMs());
-        if (!PocoSocketTransfer::SockaddrToPoco(message.addr, sender) ||
-            (m_has_client && sender != m_peer_address)) {
+        ExpireClient(now);
+        if (m_has_client && !SameEndpoint(message->addr, m_peer_address.addr())) {
             return 0;
         }
     }
     AddRecvFromBackCount(len);
-    int rc = OutputDataToFront(data, len);
-    if (rc > 0) {
+    const int rc = OutputDataToFront(data, len);
+    if (rc == len) {
         AddOutputToFrontCount(rc);
         if (m_client_idle_ms > 0) {
-            m_peer_address = sender;
+            if (!m_has_client && !PocoSocketTransfer::SockaddrToPoco(message->addr, m_peer_address)) {
+                return UV_EINVAL;
+            }
             m_has_client = true;
-            m_client_deadline = GetCurrentMs() + m_client_idle_ms;
+            m_client_deadline = now + m_client_idle_ms;
         }
     }
     return rc;
 }
 
-int32_t UdpWorker::OnRead(MsgInfo* msg_info)
-{
-    if (!msg_info->message_pool) {
-        return Forward(*msg_info);
-    }
-    std::unique_ptr<MsgInfo, decltype(&MessagePool::ReleaseMsg)> msg(msg_info, MessagePool::ReleaseMsg);
-    return Forward(*msg);
-}
-
 int UdpWorker::Send(const uint8_t* buffer, int32_t len)
 {
-    if (!m_initialized || m_commit_close_uv || !buffer || len <= 0) {
+    if (!m_uv_handle || m_commit_close_uv || !buffer || len < 0) {
         return UV_EINVAL;
     }
     const sockaddr* dest = m_connected ? nullptr : m_peer_address.addr();
     uv_buf_t buf = uv_buf_init(reinterpret_cast<char*>(const_cast<uint8_t*>(buffer)), len);
     int rc = uv_udp_try_send(Socket(), &buf, 1, dest);
-    if (rc == UV_EAGAIN) {
+    if (rc == UV_EAGAIN || rc == UV_ENOBUFS) {
         // Bound both payload and request overhead under sustained pressure.
         if (uv_udp_get_send_queue_size(Socket()) + len > static_cast<size_t>(m_wait_send_byte_max) ||
             uv_udp_get_send_queue_count(Socket()) >= 4096) {
@@ -230,20 +290,20 @@ int UdpWorker::Send(const uint8_t* buffer, int32_t len)
 
 int32_t UdpWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
 {
-    if (m_is_front) {
+    if (m_is_front || !m_uv_handle) {
         return UV_EINVAL;
     }
     if (m_client_idle_ms > 0) {
-        ExpireClient(GetCurrentMs());
+        ExpireClient(uv_now(m_uv_handle->loop));
         if (!m_has_client) {
-            return 0;
+            return UV_ENOTCONN;
         }
     }
     int rc = Send(buffer, len);
-    if (rc > 0) {
+    if (rc == len) {
         AddRecvFromFrontCount(rc);
         if (m_has_client) {
-            m_client_deadline = GetCurrentMs() + m_client_idle_ms;
+            m_client_deadline = uv_now(m_uv_handle->loop) + m_client_idle_ms;
         }
     }
     return rc;
@@ -251,10 +311,13 @@ int32_t UdpWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
 
 int32_t UdpWorker::InputDataFromBack(const uint8_t* buffer, int32_t len)
 {
-    if (!m_is_front || !buffer || len <= 0) {
+    if (!m_is_front || !buffer || len < 0) {
         return UV_EINVAL;
     }
     if (GetIsFormalWorker()) {
+        if (len == 0) {
+            return UV_EINVAL;
+        }
         // KCP may submit from a different worker thread. Serialize the send
         // with socket initialization and receive callbacks on the owner loop.
         {
@@ -269,7 +332,7 @@ int32_t UdpWorker::InputDataFromBack(const uint8_t* buffer, int32_t len)
         return len;
     }
     int rc = Send(buffer, len);
-    if (rc > 0) {
+    if (rc == len) {
         AddRecvFromBackCount(rc);
     }
     return rc;
@@ -277,7 +340,7 @@ int32_t UdpWorker::InputDataFromBack(const uint8_t* buffer, int32_t len)
 
 void UdpWorker::OnTaskWrite()
 {
-    if (!m_initialized) {
+    if (!m_uv_handle) {
         return;
     }
     std::deque<std::vector<uint8_t>> outgoing;
@@ -294,14 +357,14 @@ void UdpWorker::OnTaskWrite()
 void UdpWorker::OnUpdateReadEvent(uv_loop_t* loop, bool add_read)
 {
     m_read_requested = add_read;
-    if (!m_initialized && !m_is_front && add_read) {
+    if (!m_uv_handle && !m_is_front && add_read) {
         int rc = OpenLocal(loop, false, 60000);
         if (rc != 0) {
             LOG_ERROR("UDP listen failed: " << uv_strerror(rc));
             return;
         }
     }
-    if (m_initialized) {
+    if (m_uv_handle) {
         int rc = add_read ? StartReceiving() : uv_udp_recv_stop(Socket());
         if (rc < 0 && rc != UV_EALREADY) {
             LOG_ERROR("UDP update read failed: " << uv_strerror(rc));
@@ -347,7 +410,7 @@ void UdpWorker::ToCloseUv()
     m_commit_close_uv = true;
     RemoveUvAsyncTask();
     RemoveWorkerUvAsyncTask();
-    if (m_initialized) {
+    if (m_uv_handle) {
         StopTimerUv(m_uv_handle->loop);
         uv_udp_recv_stop(Socket());
         uv_close(m_uv_handle, UvHandleCloseEventCb);
@@ -359,9 +422,8 @@ int32_t UdpWorker::OnUvHandleClose(uv_handle_t* handle)
     RemoveUvAsyncTask();
     m_life_cycle = CLOSED;
     poco_assert(m_uv_handle == handle);
-    delete Socket();
+    ReleaseSocket(handle);
     m_uv_handle = nullptr;
-    m_initialized = false;
     if (GetIsFormalWorker()) {
         m_proxy_node->ReportFormalWorkerClosed(this);
     } else {

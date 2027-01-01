@@ -77,14 +77,9 @@ public:
         return ToHexString((const char*)&buffer[0], buffer.size());
     }
     static std::string GetEventTypeStr(EventType type) { return m_event_type_str[type]; }
-    static void        TimerEventCb(uv_timer_t* timer_handle)
-    {
-        WorkerManager* worker_manager = reinterpret_cast<WorkerManager*>(timer_handle->data);
-        worker_manager->OnTime(timer_handle, WorkerManager::GetCurrentMs());
-    }
 
 private:
-    void OnTime(uv_timer_t* handle, int64_t now_time);
+    void OnTime(uv_timer_t*, int64_t) override {}
     void OnAsync(uv_async_t* handle);
 
 private:

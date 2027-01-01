@@ -12,6 +12,7 @@
 #include "Poco/Net/SocketAddress.h"
 #include "Poco/Timespan.h"
 #include "logger.h"
+#include <chrono>
 #include <iostream>
 
 #ifdef _WIN32
@@ -73,9 +74,25 @@ void PocoUdpServer::run()
         if (poll_blocking_time == 0) {
             poll_blocking_time = 2;
         }
-        Poco::Timespan span(poll_blocking_time * 1000);
+        using Clock = std::chrono::steady_clock;
+        const auto interval = std::chrono::milliseconds(poll_blocking_time);
+        auto next_tick = Clock::now() + interval;
+        Poco::Timespan span(1000LL * poll_blocking_time);
         LOG_INFO("PocoUdpServer:run poll_blocking_time:" << poll_blocking_time);
         while (!m_stop) {
+            if (m_periodicTimeout) {
+                const auto now = Clock::now();
+                if (now >= next_tick) {
+                    next_tick = now + interval;
+                    if (m_recv_callback) {
+                        m_recv_callback(0, m_buffer.get(), 0, sender);
+                    }
+                    continue;
+                }
+                // POCO poll uses whole milliseconds on several platforms.
+                const auto left = std::chrono::ceil<std::chrono::milliseconds>(next_tick - now);
+                span = Poco::Timespan(1000LL * left.count());
+            }
             const bool readable = m_socket->poll(span, Socket::SELECT_READ);
             if (m_stop) {
                 break;
@@ -89,7 +106,7 @@ void PocoUdpServer::run()
                 } catch (Poco::TimeoutException&) {
                     // 超时异常处理
                     // std::cout << "Receive operation timed out" << std::endl;
-                    if (!m_stop && m_recv_callback) {
+                    if (!m_periodicTimeout && !m_stop && m_recv_callback) {
                         m_recv_callback(0, m_buffer.get(), 0, sender);
                     }
                 } catch (Poco::Net::ConnectionResetException& exc) {
@@ -101,7 +118,7 @@ void PocoUdpServer::run()
                     LOG_ERROR("PocoUdpServer: " << exc.displayText() << ", ConnectionResetException err:" << err);
                     // Advance the timeout state even when each send gets an ICMP error.
                     Poco::Thread::sleep(static_cast<long>(span.totalMilliseconds()));
-                    if (!m_stop && m_recv_callback) {
+                    if (!m_periodicTimeout && !m_stop && m_recv_callback) {
                         m_recv_callback(0, m_buffer.get(), 0, sender);
                     }
                     continue;
@@ -117,7 +134,7 @@ void PocoUdpServer::run()
                         m_recv_callback(err, m_buffer.get(), 0, sender);
                     }
                 }
-            } else if (m_blockingTime != 0 && m_recv_callback) {
+            } else if (!m_periodicTimeout && m_blockingTime != 0 && m_recv_callback) {
                 m_recv_callback(0, m_buffer.get(), 0, sender);
             }
         }
@@ -138,7 +155,14 @@ SocketAddress PocoUdpServer::address() const
 void PocoUdpServer::setBlockingTime(int32_t blocking_time)
 {
     m_blockingTime = blocking_time;
-    m_socket->setReceiveTimeout(Poco::Timespan(0, m_blockingTime * 1000));
+    m_periodicTimeout = false;
+    m_socket->setReceiveTimeout(Poco::Timespan(1000LL * m_blockingTime));
+}
+
+void PocoUdpServer::setPeriodicTimeout(int32_t interval_ms)
+{
+    setBlockingTime(interval_ms);
+    m_periodicTimeout = true;
 }
 
 void PocoUdpServer::start()

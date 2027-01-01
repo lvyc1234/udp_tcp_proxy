@@ -11,14 +11,14 @@ UDP 客户端 ⇄ 127.0.0.1:4567 ⇄ 代理 A  ←── UDP ──→  代理 B
 
 图中 `4567` 是客户端访问的端口，`5201` 是目标服务的端口。`50000` 和 `50001` 用于两个代理之间的通信。IPv4 模式使用 STUN 探测外部映射地址并尝试 UDP 打洞。IPv6 模式也支持跨互联网打洞，两台机器无需位于同一局域网。
 
-> **本文对应 `main`。** [v0.1.0 的安装包](https://github.com/lvyc1234/udp_tcp_proxy/releases/tag/v0.1.0) 保留首版行为。要使用本页所述的接收启动修复、资源回收和客户端空闲超时，请从 `main` 构建。当前[程序入口](udp_tcp_proxy4/examples/main.cpp)只启用 UDP 双向转发，仓库中的 TCP/KCP 入口尚未启用。
+> **本文对应 `main`。** [v0.1.0 的安装包](https://github.com/lvyc1234/udp_tcp_proxy/releases/tag/v0.1.0) 保留首版行为。要使用最新的握手、转发和资源回收改进，请从 `main` 构建。当前[程序入口](udp_tcp_proxy4/examples/main.cpp)只启用 UDP 双向转发，仓库中的 TCP/KCP 入口尚未启用。
 
 ## 主要功能
 
 | 功能 | 当前行为 |
 | --- | --- |
-| UDP 双向转发 | 访问端监听本地 UDP 端口，服务端把数据交给已有的 UDP 服务，响应沿原路返回。 |
-| IPv4 NAT 探测与打洞 | 通过 STUN 获取外部映射地址，尝试建立直连，NAT 分类仅供参考。STUN 服务器不转发应用流量，打洞失败时没有中继回退。 |
+| UDP 双向转发 | 访问端监听本地 UDP 端口，服务端把数据交给已有的 UDP 服务，响应沿原路返回。明文和加密模式都保留数据报边界，包括零字节数据报。 |
+| IPv4 NAT 探测与打洞 | 通过 STUN 获取外部映射地址，支持普通映射和 XOR 映射。服务器仅返回映射时也能继续配对，NAT 分类仅供参考。STUN 服务器不转发应用流量，打洞失败时没有中继回退。 |
 | IPv6 UDP 打洞与直连 | 两端可跨互联网连接。在网络测试显示为 NAT2、NAT3 或 NAT4 的环境中，双方可互发 UDP 握手包，尝试建立点对点直连。应用侧仍可使用 IPv4 回环地址。 |
 | 两种配对方式 | 两端使用相同的 `pair_key` 交换配对密文，或设为 `not` 后手工输入对端的地址和端口。 |
 | 可选的数据加密 | `encrypt_type=-1` 表示明文，`0` 使用 libsodium 的 XChaCha20-Poly1305。启用加密时须设置 `custom_agreed_key_gen=1` 和两端约定的种子。 |
@@ -38,7 +38,7 @@ UDP 客户端 ⇄ 127.0.0.1:4567 ⇄ 代理 A  ←── UDP ──→  代理 B
 
 ### Linux x86-64
 
-需要 Bash、unzip、Make、C/C++17 编译器、CMake 3.16 或更高版本，以及 OpenSSL 开发文件。Debian 或 Ubuntu 可先安装 `build-essential cmake unzip libssl-dev`。
+需要 Bash、unzip、Make、C 和 C++17 编译器，以及 CMake 3.16 或更高版本。Debian 或 Ubuntu 可先安装 `build-essential cmake unzip`。转发程序只链接 POCO 的 Foundation、Net 和 JSON 组件，编译这些组件无需 OpenSSL。
 
 在仓库根目录执行以下命令。第一次构建会从 [3rd](3rd) 解压并编译 libsodium、libuv、log4cplus 和 POCO，KCP 随主工程编译。
 
@@ -55,9 +55,9 @@ cmake --build build --parallel
 
 ### 其他环境
 
-- **Windows** 可用 Visual Studio 2022 打开 [udp_tcp_proxy4.sln](udp_tcp_proxy4.sln)。设置 `OPENSSL_ROOT_DIR`，准备与所选配置匹配的静态库。x64 Debug 默认从 `third_party/lib/windows_amd64_debug` 读取，x64 Release 从 `third_party/lib/x64/Win/Release` 读取。
+- **Windows** 可用 Visual Studio 2022 打开 [udp_tcp_proxy4.sln](udp_tcp_proxy4.sln)。准备与配置匹配的静态库，x64 Debug 使用 `third_party/lib/windows_amd64_debug`，x64 Release 使用 `third_party/lib/windows_amd64_release`，也兼容 `third_party/lib/x64/Win/Release`。
 - **Termux** 的依赖目录通常使用 `android_arm64_debug`。如果找不到 `__cxa_init_primary_exception` 等符号，请检查 libc++ 版本。编译笔记见 [readme.txt](readme.txt)。
-- **macOS** 的依赖脚本生成 `darwin_*` 目录，而 CMake 查找 `macos_*`。复制时请按 CMake 显示的 `LIB_DIR` 命名。
+- **macOS** 可保留脚本生成的 `darwin_*` 目录名。CMake 优先查找 `macos_*`，找不到时使用 `darwin_*`。
 
 ## 通过 IPv6 测试双端转发
 
@@ -108,7 +108,10 @@ cp config/61-config.txt config/producer.local.txt
 
 可以指定任意扩展名的配置文件。省略参数时先读取当前工作目录的 `./config.txt`。没有该文件时，程序进入本机明文自测，分别输入 `0` 和 `1` 选择消费者和生产者。自测使用 `127.0.0.1:4567` 访问 `127.0.0.1:8081`，需要自行运行目标 UDP 服务。
 
-两端各自打印一段由 `begin` 和 `end` 包围的文本。通过可信渠道交换中间那一行，将对端的文本粘贴到本机提示处并回车。两端出现 `hole success!` 后，等待 `AddProxyNode success`。
+- 使用配对密文时，通过可信渠道交换 `begin` 和 `end` 之间的一行十六进制文本，将对端的文本粘贴到本机提示处并回车。
+- 使用 `pair_key=not` 时，交换 `Share this address with the peer` 后的地址，按提示输入对方的 `[IPv6]:端口` 或 `IPv4:端口`。
+
+两端出现 `hole success!` 后，等待 `AddProxyNode success`。
 
 ### 3. 验证服务
 
@@ -122,9 +125,17 @@ cp config/61-config.txt config/producer.local.txt
 
 ```bash
 python3 tests/udp_loopback.py ./build/udp_tcp_proxy4 --rounds 3 --packets 1000
+python3 tests/udp_handshake.py ./build/udp_tcp_proxy4
+python3 tests/stun_loopback.py ./build/udp_tcp_proxy4
+python3 tests/config_loopback.py ./build/udp_tcp_proxy4
 ```
 
-[测试脚本](tests/udp_loopback.py)在临时目录启动两个进程，使用 `::1` 建立通道，使用 `127.0.0.1` 模拟客户端和 UDP 服务。每轮分别测试明文和加密，检查双向数据、空闲后更换客户端、配置错误、配对中断和监听端口占用。无需外部 STUN 服务。`--packets` 指定每轮每种模式追加的 1200 字节报文数量。Windows 下将路径替换为实际的 `.exe` 文件。
+这些测试只使用本机回环地址，Windows 下将程序路径替换为实际的 `.exe` 文件。
+
+- [双向转发](tests/udp_loopback.py)使用 `::1` 建立通道，分别用 IPv4 和 IPv6 模拟客户端及服务，覆盖明文、加密、空数据报、连续变长报文、空闲后更换客户端和端口占用。`--packets` 指定每轮 IPv4 业务测试中每种模式追加的 1200 字节报文数量。
+- [握手](tests/udp_handshake.py)模拟丢包、乱序、旧端确认和握手后立即发送首包。建立通道后的前三秒内，程序会过滤与本次握手完全相同的控制报文。明文应用应避免在此期间发送完全相同的十字节内容。
+- [STUN](tests/stun_loopback.py)在本机模拟六种服务响应，检查映射、超时重试和 NAT 分类。
+- [配置与配对](tests/config_loopback.py)检查 UTF-8 BOM、手工地址、配对文本和错误端口。
 
 ## 其他模式与排查
 
@@ -134,9 +145,9 @@ python3 tests/udp_loopback.py ./build/udp_tcp_proxy4 --rounds 3 --packets 1000
 | `ipv6_addr_my not in local ipv6 list` | 为两端分别填写实际网卡地址。单机测试也可将两端都设为 `[::1]` 并使用不同的打洞端口。手动设置时不会访问地址查询服务。实际对端地址由配对信息或手动输入决定。 |
 | `AddProxyNode failed` | 检查消费者的本地监听地址和端口是否被占用。只有本机的业务端口和隧道端口都开始接收后，本机才会报告代理创建成功。 |
 | 更换客户端后没有响应 | 停止原客户端的请求，等待双向通信空闲超过 `udp_client_idle_ms`，再由新客户端发送。 |
-| `pair fail` | 检查两端角色是否相反，配对值和传输模式是否一致，两个种子是否交叉对应。 |
+| `pair fail` | 检查两端角色是否相反，配对值和传输模式是否一致。开启数据加密时，确认两个种子交叉对应。 |
 | `hole fail` | 确认两端都已开始打洞，并检查对端地址、UDP 端口和防火墙规则。IPv6 模式不通过 STUN 探测外部映射，若经过 NAT 后的实际地址或端口与配对信息不一致，打洞可能失败。 |
-| 找不到 `PocoNetSSL`、`PocoJWT` 或 `PocoCrypto` | 确认安装了 OpenSSL 开发文件，重新构建 POCO，检查静态库目录及 Debug 后缀。 |
+| 找不到静态库 | 检查 CMake 输出的 `LIB_DIR`，确认目录中的库与目标架构、Debug 或 Release 配置一致。 |
 
 反馈问题时，请附上操作系统、程序版本、两端角色、复现步骤和断开前后的资源变化。请先从日志中删除真实地址、密钥、种子和配对信息。
 

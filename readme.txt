@@ -22,11 +22,14 @@ A 上的客户端只需访问本机的 127.0.0.1:4567，就能与 B 上的服务
 1. 双向转发 UDP 数据报
    消费者在本机监听，生产者把收到的数据发给指定的 UDP 服务。服务的回复
    沿原路返回客户端。每个进程读取一份配置，按数据报边界转发。
+   明文和加密模式均可转发零字节数据报，客户端和服务可使用 IPv4 或 IPv6。
 
 2. 使用 IPv4 探测 NAT 并尝试打洞
    两端用 STUN 获取各自的外部映射地址和端口，再相互发送
-   UDP 握手包。STUN 只参与探测，应用流量直接在两端之间传输。程序没有
-   中继回退机制，UDP 被阻断或映射不稳定时可能无法建立通道。NAT 分类仅供参考。
+   UDP 握手包。STUN 支持普通映射及 XOR 映射。即使服务器不支持额外的
+   NAT 类型探测，程序也能用已取得的地址继续配对。应用流量直接在两端
+   之间传输。程序没有中继回退机制，UDP 被阻断或映射不稳定时可能无法
+   建立通道。NAT 分类仅供参考。
 
 3. 通过 IPv6 打洞建立跨网络的 UDP 直连
    两台机器可以位于不同网络。即使两端都有 IPv6 地址，NAT 或防火墙仍可能
@@ -37,8 +40,9 @@ A 上的客户端只需访问本机的 127.0.0.1:4567，就能与 B 上的服务
 
 4. 交换配对信息，或手动指定对端
    使用相同的 pair_key 时，每端都会输出一行配对密文。双方交换密文后，
-   程序核对角色、传输选项及约定的种子。若设置 pair_key=not，需要按提示
-   输入对方的通信地址和端口，例如 [fd42:1234:5678::2]:50001。
+   程序核对角色和传输选项。启用数据加密时还会核对种子。手动模式下，
+   将 pair_key 设为 not，交换 Share this address with the peer 显示的地址，
+   例如 [fd42:1234:5678::2]:50001。
 
 5. 独立设置数据加密
    pair_key 用于交换配对信息。应用数据是否加密由 encrypt_type 决定。
@@ -90,7 +94,7 @@ cryptor_seed_my 必须与 A 的 cryptor_seed_peer 相同。不要沿用示例值
     A    ./udp_tcp_proxy4 ./config/consumer.local.txt
     B    ./udp_tcp_proxy4 ./config/producer.local.txt
 
-通过可信渠道交换两端 begin 和 end 之间的那一行，将对端的文本粘贴到
+使用密文配对时，通过可信渠道交换 begin 和 end 之间的一行，将对端文本粘贴到
 本机提示处。看到 hole success! 以及 AddProxyNode success 后，在 A 上
 向 127.0.0.1:4567 发送一条 UDP 消息。收到 B 回显的相同内容才表示转发
 往返成功。单独出现 hole success! 只能确认代理间的握手成功。
@@ -115,9 +119,13 @@ pair_key=not，也会向配置的 STUN 服务探测映射，最多尝试三轮�
 - 看到 AddProxyNode failed 时检查本地地址和端口是否已被占用。握手成功后
   可按 Ctrl+C 退出，Linux 也可发 SIGTERM。程序会等待后台线程结束。
 - v0.1.0 安装包仍保留首版行为。使用 main 的收发和资源释放修复需重新编译。
-  在仓库根目录可用 Python 3 运行本地回环测试，无需外部 STUN 服务。
+  在仓库根目录可用 Python 3 运行下列测试，无需外部 STUN 服务。四个脚本
+  分别检查双向转发与客户端切换、握手丢包与乱序、STUN 响应、配置与配对。
 
     python3 tests/udp_loopback.py ./build/udp_tcp_proxy4 --rounds 3 --packets 1000
+    python3 tests/udp_handshake.py ./build/udp_tcp_proxy4
+    python3 tests/stun_loopback.py ./build/udp_tcp_proxy4
+    python3 tests/config_loopback.py ./build/udp_tcp_proxy4
 
 四、目录与构建
 --------------
@@ -155,12 +163,10 @@ main 分支可直接在仓库根目录配置 CMake。init 分支和 v0.1.0 标�
    原因是 clang 头文件会生成对这两个较新异常处理符号的调用，但旧版
    libc++_shared.so 中没有导出它们。
 
-2. 编译前必须先安装 OpenSSL 开发库，否则 Poco 的 Crypto、
-   NetSSL、JWT 组件不会被编译（Termux 已自带无需安装），导致链接时报错：
-     /usr/bin/ld: cannot find -lPocoNetSSLd
-     /usr/bin/ld: cannot find -lPocoJWTd
-     /usr/bin/ld: cannot find -lPocoCryptod
+2. 当前主程序只需 POCO 的 Foundation、Net 和 JSON 静态库。编译这些组件
+   无需 OpenSSL。若另行编译 Crypto、NetSSL 或 JWT，再准备 OpenSSL 开发库。
 
-   安装命令：
-     apt install libssl-dev -y
+3. Windows x64 请准备与 Debug 或 Release 对应的静态库，分别放到
+   third_party/lib/windows_amd64_debug 和 third_party/lib/windows_amd64_release。
+   Release 也兼容旧目录 third_party/lib/x64/Win/Release。
 

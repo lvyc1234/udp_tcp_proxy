@@ -10,8 +10,7 @@
 class UdpWorker: public Worker
 {
 public:
-    UdpWorker(uv_udp_t* uv_handle, const Poco::Net::SocketAddress& peer_address);
-    ~UdpWorker() override;
+    explicit UdpWorker(const Poco::Net::SocketAddress& peer_address);
 
     int32_t Init(WorkerManager* worker_manager, SessionInfo* session_info) override;
 
@@ -39,25 +38,26 @@ public:
 
     void SetIsFront(bool is_front) { m_is_front = is_front; }
     bool GetIsFront() const { return m_is_front; }
-    void SetListenAddress(const Poco::Net::SocketAddress& address) { m_peer_address = address; }
 
 private:
     uv_udp_t* Socket() { return reinterpret_cast<uv_udp_t*>(m_uv_handle); }
     int  InitSocket(uv_loop_t* loop);
     int  Send(const uint8_t* buffer, int32_t len);
-    int  Forward(MsgInfo& message);
-    void ExpireClient(int64_t now);
+    static void OnDatagram(uv_udp_t* handle, ssize_t nread, const uv_buf_t* buf, const sockaddr* addr, unsigned flags);
+    bool HandleLateHandshake(const uint8_t* data, int len);
+    void ExpireClient(uint64_t now);
     void ToCloseUv() override;
 
     Poco::Net::SocketAddress m_peer_address;
     std::string              m_handshake;
     bool                     m_is_front = true;
-    bool                     m_initialized = false;
+    uint64_t                 m_tunnel_start_ms = 0;
+    bool                     m_can_repeat_ack = false;
     bool                     m_connected = false;
     bool                     m_read_requested = false;
     bool                     m_has_client = false;
     int32_t                  m_client_idle_ms = 0;
-    int64_t                  m_client_deadline = 0;
+    uint64_t                 m_client_deadline = 0;
     std::deque<std::vector<uint8_t>> m_outgoing;
 };
 

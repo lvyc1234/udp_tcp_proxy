@@ -5,7 +5,7 @@
 #include <list>
 #include <mutex>
 #include <thread>
-#include <unordered_set>
+#include <unordered_map>
 
 #include "timer_uv.h"
 #include "uv.h"
@@ -19,7 +19,7 @@ public:
     // used and closed on the same loop, even when async notifications coalesce.
     template <typename F> int RunOnLoop(F task)
     {
-        std::unique_lock<std::mutex> lock(m_uv_async_event_set_mutex);
+        std::unique_lock<std::mutex> lock(m_queue_mutex);
         if (m_stopping || !m_thread.joinable()) {
             return UV_ECANCELED;
         }
@@ -40,11 +40,18 @@ public:
 
     void AddUvAsyncTask(T* event)
     {
-        std::lock_guard<std::mutex> lock(m_uv_async_event_set_mutex);
+        std::lock_guard<std::mutex> lock(m_queue_mutex);
         if (m_stopping) {
             return;
         }
-        m_uv_async_event_set.insert(event);
+        // Coalesce identical notifications in submission order. In particular,
+        // ADD, REMOVE, ADD must leave the handle enabled, not disabled.
+        auto it = m_pending.find(event);
+        if (it != m_pending.end()) {
+            m_events.splice(m_events.end(), m_events, it->second);
+            return;
+        }
+        m_pending.emplace(event, m_events.insert(m_events.end(), event));
         if (m_thread.joinable()) {
             uv_async_send(&m_uv_async);
         }
@@ -52,29 +59,43 @@ public:
 
     void RemoveUvAsyncTask(T* events, int32_t count)
     {
-        std::lock_guard<std::mutex> lock(m_wait_remove_uv_async_event_set_mutex);
-        for (int32_t i = 0; i < count; i++) {
-            m_wait_remove_uv_async_event_set.insert(&events[i]);
+        std::lock_guard<std::mutex> lock(m_queue_mutex);
+        for (int32_t i = 0; i < count; ++i) {
+            auto it = m_pending.find(&events[i]);
+            if (it != m_pending.end()) {
+                m_events.erase(it->second);
+                m_pending.erase(it);
+            }
         }
-    }
-
-    void SwapValidUvAsyncTask(std::unordered_set<T*>& src_set)
-    {
-        std::lock_guard<std::mutex> lockwait(m_wait_remove_uv_async_event_set_mutex);
-        std::lock_guard<std::mutex> lock(m_uv_async_event_set_mutex);
-        for (auto it = m_wait_remove_uv_async_event_set.begin(); it != m_wait_remove_uv_async_event_set.end(); it++) {
-            T* event = *it;
-            m_uv_async_event_set.erase(event);
-        }
-        m_wait_remove_uv_async_event_set.clear();
-        src_set.swap(m_uv_async_event_set);
-        poco_assert(m_uv_async_event_set.empty());
     }
 
 protected:
-    int StartLoop(void* owner, int first_ms, int period_ms)
+    // Pop one at a time: a close callback can cancel the remaining notifications
+    // for this worker before the next pointer is accessed.
+    T* NextUvAsyncTask()
     {
-        std::lock_guard<std::mutex> lock(m_uv_async_event_set_mutex);
+        std::lock_guard<std::mutex> lock(m_queue_mutex);
+        if (!m_remaining || m_events.empty()) {
+            return nullptr;
+        }
+        --m_remaining;
+        T* event = m_events.front();
+        m_pending.erase(event);
+        m_events.pop_front();
+        return event;
+    }
+
+    void WakeLoop()
+    {
+        std::lock_guard<std::mutex> lock(m_queue_mutex);
+        if (!m_stopping && m_thread.joinable()) {
+            uv_async_send(&m_uv_async);
+        }
+    }
+
+    int StartLoop(void* owner)
+    {
+        std::lock_guard<std::mutex> lock(m_queue_mutex);
         if (m_stopping) {
             return UV_ECANCELED;
         }
@@ -93,8 +114,7 @@ protected:
         }
         m_uv_async.data = this;
         try {
-            m_thread = std::thread([this, first_ms, period_ms]() {
-                StartTimerUv(&m_uv_loop, first_ms, period_ms);
+            m_thread = std::thread([this]() {
                 uv_run(&m_uv_loop, UV_RUN_DEFAULT);
                 int status = uv_loop_close(&m_uv_loop);
                 if (status) {
@@ -107,7 +127,7 @@ protected:
             uv_loop_close(&m_uv_loop);
             return UV_EAGAIN;
         }
-        if (!m_uv_async_event_set.empty()) {
+        if (!m_events.empty()) {
             uv_async_send(&m_uv_async);
         }
         return 0;
@@ -116,7 +136,7 @@ protected:
     void StopLoop()
     {
         {
-            std::lock_guard<std::mutex> lock(m_uv_async_event_set_mutex);
+            std::lock_guard<std::mutex> lock(m_queue_mutex);
             if (m_stopping || !m_thread.joinable()) {
                 return;
             }
@@ -133,9 +153,17 @@ private:
         std::list<LoopTask> tasks;
         bool stopping;
         {
-            std::lock_guard<std::mutex> lock(self->m_uv_async_event_set_mutex);
+            std::lock_guard<std::mutex> lock(self->m_queue_mutex);
             tasks.swap(self->m_loop_tasks);
             stopping = self->m_stopping;
+            // Bound each batch so a busy queue does not starve socket callbacks.
+            // Shutdown rejects new work and drains everything already accepted.
+            constexpr size_t max_batch = 128;
+            self->m_remaining = self->m_events.size();
+            if (!stopping && self->m_remaining > max_batch) {
+                self->m_remaining = max_batch;
+                uv_async_send(handle);
+            }
         }
         self->OnAsync(handle);
         for (auto& task: tasks) {
@@ -156,17 +184,17 @@ private:
 
     virtual void OnAsync(uv_async_t* handle) = 0;
 
-    bool                m_stopping = false;
-    std::list<LoopTask> m_loop_tasks;
+    bool                 m_stopping = false;
+    std::mutex           m_queue_mutex;
+    std::list<LoopTask>  m_loop_tasks;
+    size_t               m_remaining = 0;
+    std::list<T*>        m_events;
+    std::unordered_map<T*, typename std::list<T*>::iterator> m_pending;
+    uv_async_t           m_uv_async{};
 
 protected:
-    uv_loop_t              m_uv_loop{};
-    uv_async_t             m_uv_async{};
-    std::thread            m_thread;
-    std::unordered_set<T*> m_wait_remove_uv_async_event_set;
-    std::mutex             m_wait_remove_uv_async_event_set_mutex;
-    std::unordered_set<T*> m_uv_async_event_set;
-    std::mutex             m_uv_async_event_set_mutex;
+    uv_loop_t   m_uv_loop{};
+    std::thread m_thread;
 };
 
 #endif // __ASYNC_SET_HANDLE_H__

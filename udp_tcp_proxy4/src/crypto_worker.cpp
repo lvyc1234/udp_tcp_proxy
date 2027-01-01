@@ -38,8 +38,11 @@ bool CryptoWorker::SetPeerPublicKey(const std::string& peer_public_key)
         }
         peer_key = peer_public_key;
     }
-    CryptoUtil::DeriveSessionKey(m_decrypt_key, m_encrypt_key, m_public_key, m_secret_key, peer_key,
-                                 !m_session_info->GetIsProducer());
+    if (!CryptoUtil::DeriveSessionKey(m_decrypt_key, m_encrypt_key, m_public_key, m_secret_key, peer_key,
+                                      !m_session_info->GetIsProducer())) {
+        LOG_ERROR("CryptoWorker::SetPeerPublicKey failed to initialize session keys");
+        return false;
+    }
     m_peer_public_key.swap(peer_key);
     return true;
 }
@@ -117,11 +120,14 @@ void CryptoWorker::BackCanWriteCallback(bool can_write)
 
 int32_t CryptoWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
 {
-    if (!buffer || len <= CryptoUtil::AEAD_OVERHEAD || m_decrypt_key.size() != KEY_LEN) {
+    if (!buffer || len < CryptoUtil::AEAD_OVERHEAD || m_decrypt_key.size() != KEY_LEN) {
         return -1;
     }
     const int32_t expected = len - CryptoUtil::AEAD_OVERHEAD;
-    m_decrypt_buffer.resize(expected);
+    const size_t capacity = expected == 0 ? 1 : expected;
+    if (m_decrypt_buffer.size() < capacity) {
+        m_decrypt_buffer.resize(capacity);
+    }
     int32_t dec_len = expected;
     if (!CryptoUtil::Decrypt(m_decrypt_key, buffer, len, m_decrypt_buffer.data(), dec_len) || dec_len != expected) {
         LOG_DEBUG("CryptoWorker::InputDataFromFront decryption failed");
@@ -139,12 +145,15 @@ int32_t CryptoWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
 
 int32_t CryptoWorker::InputDataFromBack(const uint8_t* buffer, int32_t len)
 {
-    if (!buffer || len <= 0 || len > (std::numeric_limits<int32_t>::max)() - CryptoUtil::AEAD_OVERHEAD
+    if (!buffer || len < 0 || len > (std::numeric_limits<int32_t>::max)() - CryptoUtil::AEAD_OVERHEAD
         || m_encrypt_key.size() != KEY_LEN) {
         return -1;
     }
     const int32_t expected = len + CryptoUtil::AEAD_OVERHEAD;
-    m_encrypt_buffer.resize(expected);
+    const size_t capacity = expected;
+    if (m_encrypt_buffer.size() < capacity) {
+        m_encrypt_buffer.resize(capacity);
+    }
     int32_t enc_len = expected;
     if (!CryptoUtil::Encrypt(m_encrypt_key, buffer, len, m_encrypt_buffer.data(), enc_len) || enc_len != expected) {
         LOG_ERROR("CryptoWorker::InputDataFromBack encryption failed");

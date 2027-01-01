@@ -3,6 +3,7 @@
 #include <Poco/Environment.h>
 
 #include "logger.h"
+#include "session_info.h"
 #include "thread_util.h"
 #include "worker.h"
 #include "worker_manager.h"
@@ -45,26 +46,9 @@ int32_t WorkerManager::Init(int32_t thread_index)
     return Start();
 }
 
-#if defined(__linux__) && !defined(__ANDROID__)
-#    include <malloc.h>
-#endif
-
-void WorkerManager::OnTime(uv_timer_t* handle, int64_t now_time)
-{
-#if defined(__linux__) && !defined(__ANDROID__)
-    malloc_trim(0);
-#endif
-}
-
 void WorkerManager::OnAsync(uv_async_t* handle)
 {
-    UvAsyncEventInfo*                     async_event_info = nullptr;
-    std::unordered_set<UvAsyncEventInfo*> uv_async_event_set;
-    SwapValidUvAsyncTask(uv_async_event_set);
-    bool                                            need_flush = false;
-    std::unordered_set<UvAsyncEventInfo*>::iterator it;
-    for (it = uv_async_event_set.begin(); it != uv_async_event_set.end(); ++it) {
-        async_event_info = *it;
+    while (auto* async_event_info = NextUvAsyncTask()) {
         if (async_event_info->type == UvAsyncEventInfo::WORKER) {
             WorkerTaskEventInfo* worker_task_event_info = async_event_info->worker_task_event_info;
             worker_task_event_info->worker->OnTaskEvent(worker_task_event_info);
@@ -76,13 +60,6 @@ void WorkerManager::OnAsync(uv_async_t* handle)
         }
 
         WorkerManagerTaskEventInfo* worker_manager_task_event_info = async_event_info->worker_manager_task_event_info;
-        // LOG_INFO("WorkerManager::OnAsyn type:"
-        //              << worker_manager_task_event_info->type << ", " <<
-        //              GetEventTypeStr(worker_manager_task_event_info->type)
-        //              << ", event_info:" << worker_manager_task_event_info << ", worker_manager:" << this << ",
-        //              worker_name:"
-        //              << worker_manager_task_event_info->worker->GetName() << ", worker:" <<
-        //              worker_manager_task_event_info->worker);
         switch (worker_manager_task_event_info->type) {
             case WorkerManager::ADD_READ: {
                 worker_manager_task_event_info->worker->OnUpdateReadEvent(&m_uv_loop, true);
@@ -125,7 +102,7 @@ void WorkerManager::OnAsync(uv_async_t* handle)
             case WorkerManager::INIT_UV_HANDLE_BY_ADDR: {
                 if (worker_manager_task_event_info->data == nullptr) {
                     LOG_ERROR(
-                        "WorkerManager::OnAsync INIT_UV_HANDLE_BY_FD worker_manager_task_event_info->data is nullptr"
+                        "WorkerManager::OnAsync INIT_UV_HANDLE_BY_ADDR worker_manager_task_event_info->data is nullptr"
                         << ", worker_manager_task_event_info:" << worker_manager_task_event_info << ", this:" << this);
                     break;
                 }
@@ -136,54 +113,15 @@ void WorkerManager::OnAsync(uv_async_t* handle)
                 addr = nullptr;
                 break;
             }
-            case WorkerManager::NOTIFY_WORKER_CLOSE_ACTIVE: {
-                if (worker_manager_task_event_info->data == nullptr) {
-                    LOG_ERROR(
-                        "WorkerManager::OnAsync NOTIFY_WORKER_CLOSE_ACTIVE worker_manager_task_event_info->data is nullptr"
-                        << ", worker_manager_task_event_info:" << worker_manager_task_event_info
-                        << ", &worker_manager_task_event_info->data:" << &worker_manager_task_event_info->data
-                        << ", worker_manager_task_event_info->data:" << worker_manager_task_event_info->data
-                        << ", this:" << this);
-                    break;
-                }
-                int8_t* close_type                   = (int8_t*)worker_manager_task_event_info->data;
-                worker_manager_task_event_info->data = nullptr;
-                worker_manager_task_event_info->worker->OnNotifyCloseEvent(&m_uv_loop, *close_type);
-                delete close_type;
-                close_type = nullptr;
-                need_flush = true;
+            case WorkerManager::NOTIFY_WORKER_CLOSE_ACTIVE:
+                worker_manager_task_event_info->worker->OnNotifyCloseEvent(&m_uv_loop, SessionInfo::ACTIVE_CLOSE);
                 break;
-            }
-            case WorkerManager::NOTIFY_WORKER_CLOSE_PASSIVE: {
-                if (worker_manager_task_event_info->data == nullptr) {
-                    LOG_ERROR(
-                        "WorkerManager::OnAsync NOTIFY_WORKER_CLOSE_PASSIVE worker_manager_task_event_info->data is nullptr"
-                        << ", worker_manager_task_event_info:" << worker_manager_task_event_info << ", this:" << this);
-                    break;
-                }
-                int8_t* close_type                   = (int8_t*)worker_manager_task_event_info->data;
-                worker_manager_task_event_info->data = nullptr;
-                worker_manager_task_event_info->worker->OnNotifyCloseEvent(&m_uv_loop, *close_type);
-                delete close_type;
-                close_type = nullptr;
-                need_flush = true;
+            case WorkerManager::NOTIFY_WORKER_CLOSE_PASSIVE:
+                worker_manager_task_event_info->worker->OnNotifyCloseEvent(&m_uv_loop, SessionInfo::PASSIVE_CLOSE);
                 break;
-            }
-            case WorkerManager::NOTIFY_WORKER_CLOSE_NOW: {
-                if (worker_manager_task_event_info->data == nullptr) {
-                    LOG_ERROR(
-                        "WorkerManager::OnAsync NOTIFY_WORKER_CLOSE_NOW worker_manager_task_event_info->data is nullptr"
-                        << ", worker_manager_task_event_info:" << worker_manager_task_event_info << ", this:" << this);
-                    break;
-                }
-                int8_t* close_type                   = (int8_t*)worker_manager_task_event_info->data;
-                worker_manager_task_event_info->data = nullptr;
-                worker_manager_task_event_info->worker->OnNotifyCloseEvent(&m_uv_loop, *close_type);
-                delete close_type;
-                close_type = nullptr;
-                need_flush = true;
+            case WorkerManager::NOTIFY_WORKER_CLOSE_NOW:
+                worker_manager_task_event_info->worker->OnNotifyCloseEvent(&m_uv_loop, SessionInfo::NOW_CLOSE);
                 break;
-            }
             default: {
                 LOG_ERROR("WorkerManager::OnAsync worker_manager_task_event_info->type is invalid type:"
                           << worker_manager_task_event_info->type << ", "
@@ -192,37 +130,12 @@ void WorkerManager::OnAsync(uv_async_t* handle)
                 break;
             }
         }
-        if (need_flush) {
-            poco_assert(it != uv_async_event_set.end());
-            ++it;
-            break;
-        }
-    }
-    if (need_flush) {
-        std::lock_guard<std::mutex> lockwait(m_wait_remove_uv_async_event_set_mutex);
-        std::lock_guard<std::mutex> lock(m_uv_async_event_set_mutex);
-        std::ostringstream          intersection;
-        int32_t                     intersection_size = 0;
-        int32_t                     size = m_uv_async_event_set.size();
-        for (; it != uv_async_event_set.end(); ++it) {
-            m_uv_async_event_set.emplace(*it);
-            if (m_wait_remove_uv_async_event_set.count(*it) > 0) {
-                intersection << std::hex << std::showbase << reinterpret_cast<const void*>(*it);
-                ++intersection_size;
-            }
-        }
-        LOG_INFO("ERROR WorkerManager::OnAsync need_flush"
-                     << ", uv_async_event_set.size():" << uv_async_event_set.size()
-                     << ", old m_uv_async_event_set.size():" << size
-                     << ", now m_uv_async_event_set.size():" << m_uv_async_event_set.size()
-                     << ", intersection_size:" << intersection_size << ", intersection:" << intersection.str());
-        uv_async_send(&m_uv_async);
     }
 }
 
 int32_t WorkerManager::Start()
 {
-    int err = StartLoop(this, 500, 5000);
+    int err = StartLoop(this);
     if (err) {
         return err;
     }

@@ -1,12 +1,8 @@
 
 #include <Poco/Exception.h>
+#include <Poco/String.h>
 #include <Poco/Net/DatagramSocket.h>
 #include <Poco/Net/SocketAddress.h>
-#include <Poco/NumberParser.h>
-#include <Poco/RegularExpression.h>
-#include <algorithm>
-#include <cctype>
-#include <iomanip>
 #include <iostream>
 #include <string>
 
@@ -15,26 +11,6 @@
 
 namespace PocoIpUtils
 {
-    // IPv4正则表达式：匹配标准的IPv4地址格式
-    const std::string IPv4_REGEX = "^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}"
-                                   "(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$";
-
-    // IPv6正则表达式：匹配各种IPv6格式
-    const std::string IPv6_REGEX = "^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|"       // 1:2:3:4:5:6:7:8
-                                   "([0-9a-fA-F]{1,4}:){1,7}:|"                        // 1::, 1:2:3:4:5:6:7::
-                                   "([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|"        // 1::8, 1:2:3:4:5:6::8
-                                   "([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|" // 1::7:8, 1:2:3:4:5::7:8
-                                   "([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|" // 1::6:7:8, 1:2:3:4::6:7:8
-                                   "([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|" // 1::5:6:7:8, 1:2:3::5:6:7:8
-                                   "([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|" // 1::4:5:6:7:8, 1:2::4:5:6:7:8
-                                   "[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|"      // 1::3:4:5:6:7:8, 1::3:4:5:6:7:8
-                                   ":((:[0-9a-fA-F]{1,4}){1,7}|:)|"                    // ::2:3:4:5:6:7:8, ::
-                                   "fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|"    // 链路本地地址
-                                   "::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\\.){3,3}"
-                                   "(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|" // IPv4映射的IPv6地址
-                                   "([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\\.){3,3}"
-                                   "(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))$"; // IPv4转换的IPv6地址
-
     std::vector<std::string> getIPv4Addresses()
     {
         std::vector<std::string> addresses;
@@ -322,289 +298,95 @@ namespace PocoIpUtils
     {
         ip.clear();
         port = 0;
-
-        if (input.empty())
+        // IPv6 的末段可能恰好是十进制数字，只有方括号外的冒号才分隔端口。
+        const std::string text = Poco::trim(input);
+        const auto colon = text.rfind(':');
+        if (colon == std::string::npos) {
             return false;
-
-        auto trim = [](std::string s) {
-            // trim both ends
-            s.erase(s.begin(), std::find_if(s.begin(), s.end(), [](unsigned char ch) { return !std::isspace(ch); }));
-            s.erase(std::find_if(s.rbegin(), s.rend(), [](unsigned char ch) { return !std::isspace(ch); }).base(),
-                    s.end());
-            return s;
-        };
-
-        std::string s = trim(input);
-
-        //  1) bracketed form: [ipv6]:port or [ipv6] (no port)
-        if (!s.empty() && s.front() == '[') {
-            auto pos = s.find(']');
-            if (pos == std::string::npos)
-                return false; // 没有闭合括号，非法
-            ip = s.substr(1, pos - 1);
-
-            // ---- strip IPv6 zone-id ----
-            {
-                auto p = ip.find('%');
-                if (p != std::string::npos) {
-                    ip = ip.substr(0, p);
-                }
-            }
-            // ---- end strip ----
-
-            std::string tail = s.substr(pos + 1); // 剩余部分，可能为空或 :port
-            tail             = trim(tail);
-            if (tail.empty()) {
-                port = 0;
-                // 验证 ip 格式（可选）
-                try {
-                    Poco::Net::SocketAddress sa(ip, 0); // port=0 仅验证地址
-                } catch (Poco::Exception&) {
-                    return false;
-                }
-                return true;
-            }
-            if (tail.size() >= 2 && tail[0] == ':') {
-                std::string portStr = tail.substr(1);
-                if (portStr.empty())
-                    return false;
-                // 端口必须全为数字
-                if (!std::all_of(portStr.begin(), portStr.end(), ::isdigit))
-                    return false;
-                try {
-                    int p = std::stoi(portStr);
-                    if (p <= 0 || p > 65535)
-                        return false;
-                    port = p;
-                    // 验证 ip+port 有效性
-                    try {
-                        Poco::Net::SocketAddress sa(ip, port);
-                    } catch (Poco::Exception&) {
-                        return false;
-                    }
-                    return true;
-                } catch (...) {
-                    return false;
-                }
-            }
-            // 如果括号后不是 :port 就认为非法
+        }
+        const std::string service = Poco::trim(text.substr(colon + 1));
+        if (!isValidPort(service)) {
+            return false;
+        }
+        const int number = std::stoi(service);
+        if (number == 0) {
             return false;
         }
 
-        // 2) non-bracketed form
-        // 尝试找到最后一个冒号
-        auto lastColon = s.rfind(':');
-        if (lastColon == std::string::npos) {
-            // 没有冒号 -> 纯地址（可能是 ipv4 或 ipv6 无端口）
-            ip   = s;
-            port = 0;
-            try {
-                Poco::Net::SocketAddress sa(ip, 0);
-            } catch (Poco::Exception&) {
+        std::string host = Poco::trim(text.substr(0, colon));
+        if (host.size() > 2 && host.front() == '[' && host.back() == ']') {
+            host = Poco::trim(host.substr(1, host.size() - 2));
+            // 对端的接口标识只在对端有意义。
+            const auto zone = host.find('%');
+            if (zone != std::string::npos) {
+                if (zone + 1 == host.size() || host.find_first_of("[]:% \t\r\n", zone + 1) != std::string::npos) {
+                    return false;
+                }
+                host.erase(zone);
+            }
+            if (!isIpv6Addr(host)) {
                 return false;
             }
-            return true;
+        } else if (!isIpv4Addr(host)) {
+            return false;
         }
-
-        // 如果有多个冒号，很可能是 IPv6（不带方括号）
-        auto firstColon = s.find(':');
-        if (firstColon != lastColon) {
-            // 存在多个冒号 -> 可能 IPv6，判断最后一段是否全为数字（启发式：当最后一段全数字时把它当作端口）
-            std::string possiblePort = s.substr(lastColon + 1);
-            bool allDigits = !possiblePort.empty() && std::all_of(possiblePort.begin(), possiblePort.end(), ::isdigit);
-            if (allDigits) {
-                ip = s.substr(0, lastColon);
-                try {
-                    int p = std::stoi(possiblePort);
-                    if (p <= 0 || p > 65535)
-                        return false;
-                    port = p;
-                    try {
-                        Poco::Net::SocketAddress sa(ip, port);
-                    } catch (Poco::Exception&) {
-                        return false;
-                    }
-                    return true;
-                } catch (...) {
-                    return false;
-                }
-            } else {
-                // 否则把整个字符串当作 IPv6（无端口）
-                ip   = s;
-                port = 0;
-                try {
-                    Poco::Net::SocketAddress sa(ip, 0);
-                } catch (Poco::Exception&) {
-                    return false;
-                }
-                return true;
-            }
-        } else {
-            // 仅有一个冒号 -> 一般是 IPv4:port
-            ip                  = s.substr(0, lastColon);
-            std::string portStr = s.substr(lastColon + 1);
-            if (portStr.empty())
-                return false;
-            if (!std::all_of(portStr.begin(), portStr.end(), ::isdigit))
-                return false;
-            try {
-                int p = std::stoi(portStr);
-                if (p <= 0 || p > 65535)
-                    return false;
-                port = p;
-                try {
-                    Poco::Net::SocketAddress sa(ip, port);
-                } catch (Poco::Exception&) {
-                    return false;
-                }
-                return true;
-            } catch (...) {
-                return false;
-            }
-        }
+        ip   = host;
+        port = number;
+        return true;
     }
 
     bool isIpv4(const std::string& input)
     {
-        // 快速预检查
-        if (!quickIpv4Check(input)) {
-            return false;
-        }
-
-        try {
-            // 使用SocketAddress验证IPv4+端口格式
-            Poco::Net::SocketAddress socketAddr(input);
-            return socketAddr.family() == Poco::Net::AddressFamily::IPv4;
-        } catch (Poco::Exception&) {
-            return false;
-        }
+        std::string host;
+        int         port;
+        return parseIpPort(input, host, port) && host.find(':') == std::string::npos;
     }
 
     bool isIpv6(const std::string& input)
     {
-        // 快速预检查
-        if (!quickIpv6Check(input)) {
-            return false;
-        }
-
-        try {
-            // 使用SocketAddress验证IPv6+端口格式
-            Poco::Net::SocketAddress socketAddr(input);
-            return socketAddr.family() == Poco::Net::AddressFamily::IPv6;
-        } catch (Poco::Exception&) {
-            return false;
-        }
+        std::string host;
+        int         port;
+        return parseIpPort(input, host, port) && host.find(':') != std::string::npos;
     }
 
     bool isIpv4Addr(const std::string& input)
     {
-        // 快速预检查
-        if (!quickIpv4Check(input)) {
-            return false;
-        }
-
-        try {
-            // 使用IPAddress验证纯IPv4地址（支持CIDR）
-            Poco::Net::IPAddress addr(input);
-            return addr.family() == Poco::Net::AddressFamily::IPv4;
-        } catch (Poco::Exception&) {
-            // 如果IPAddress失败，尝试正则表达式作为备选
-            try {
-                Poco::RegularExpression regex(IPv4_REGEX);
-                return regex.match(input);
-            } catch (Poco::Exception&) {
-                return false;
-            }
-        }
+        Poco::Net::IPAddress addr;
+        // 部分系统接受单个整数、简写或八进制地址，代理配置使用十进制点分格式。
+        return quickIpv4Check(input) && Poco::Net::IPAddress::tryParse(input, addr)
+               && addr.family() == Poco::Net::IPAddress::IPv4 && addr.toString() == input;
     }
 
     bool isIpv6Addr(const std::string& input)
     {
-        // 快速预检查
-        if (!quickIpv6Check(input)) {
-            return false;
-        }
-
-        try {
-            // 使用IPAddress验证纯IPv6地址（支持CIDR）
-            Poco::Net::IPAddress addr(input);
-            return addr.family() == Poco::Net::AddressFamily::IPv6;
-        } catch (Poco::Exception&) {
-            // 如果IPAddress失败，尝试正则表达式作为备选
-            try {
-                Poco::RegularExpression regex(IPv6_REGEX);
-                return regex.match(input);
-            } catch (Poco::Exception&) {
-                return false;
-            }
-        }
+        Poco::Net::IPAddress addr;
+        return quickIpv6Check(input) && Poco::Net::IPAddress::tryParse(input, addr)
+               && addr.family() == Poco::Net::IPAddress::IPv6;
     }
 
     bool isValidPort(const std::string& portStr)
     {
-        if (portStr.empty() || portStr.length() > 5) {
-            return false;
-        }
-
-        // 检查是否全为数字
-        for (char c: portStr) {
-            if (!std::isdigit(c)) {
-                return false;
-            }
-        }
-
-        // 使用Poco的NumberParser解析端口
-        int port;
-        if (Poco::NumberParser::tryParse(portStr, port)) {
-            return port >= 0 && port <= 65535;
-        }
-
-        return false;
+        return !portStr.empty() && portStr.size() <= 5 && portStr.find_first_not_of("0123456789") == std::string::npos
+               && std::stoi(portStr) <= 65535;
     }
 
     bool quickIpv4Check(const std::string& input)
     {
-        if (input.empty() || input.length() > 15) {
-            return false;
-        }
-
-        // 检查是否包含非法字符
-        if (input.find_first_of(" \t\n\r") != std::string::npos) {
-            return false;
-        }
-
-        return true;
+        return input.size() >= 7 && input.size() <= 15 && input.find_first_not_of("0123456789.") == std::string::npos;
     }
 
     bool quickIpv6Check(const std::string& input)
     {
-        if (input.empty() || input.length() > 45) { // IPv6最大长度
-            return false;
-        }
-
-        // 检查是否包含非法字符（IPv6只允许十六进制字符、冒号和点）
-        if (input.find_first_not_of("0123456789abcdefABCDEF:.[]") != std::string::npos) {
-            return false;
-        }
-
-        return true;
+        return input.size() <= 45 && input.find(':') != std::string::npos
+               && input.find_first_not_of("0123456789abcdefABCDEF:.") == std::string::npos;
     }
 
     bool isPublicIPv6(const std::string& input)
     {
-        if (!isIpv6Addr(input)) {
-            return false;
-        }
-        Poco::Net::IPAddress ip(input);
-        if (ip.family() != Poco::Net::IPAddress::IPv6) {
-            return false;
-        }
-
-        unsigned char bytes[16];
-        memcpy(bytes, ip.addr(), 16);
-
-        // 检查 2000::/3
-        return (bytes[0] & 0xE0) == 0x20;
+        Poco::Net::IPAddress ip;
+        return quickIpv6Check(input) && Poco::Net::IPAddress::tryParse(input, ip)
+               && ip.family() == Poco::Net::IPAddress::IPv6
+               && (static_cast<const unsigned char*>(ip.addr())[0] & 0xE0) == 0x20; // 2000::/3
     }
 
     int32_t parseSocketAddress(Poco::Net::SocketAddress& addr, const std::string& ip, uint16_t port)

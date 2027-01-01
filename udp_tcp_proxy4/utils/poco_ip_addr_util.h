@@ -92,7 +92,7 @@ namespace PocoIpUtils
      *
      * @param input 输入字符串
      * @param ip 输出的IP地址
-     * @param port 输出的端口号
+     * @param port 输出的端口号，取值 1 到 65535
      * @return true 解析成功
      * @return false 解析失败
      */
@@ -125,7 +125,6 @@ namespace PocoIpUtils
      *
      * 支持格式：
      * - 标准IPv4: "192.0.2.1"
-     * - CIDR表示法: "192.0.2.0/24"
      *
      * @param input 输入字符串
      * @return true 是有效的IPv4地址
@@ -138,7 +137,6 @@ namespace PocoIpUtils
      *
      * 支持格式：
      * - 标准IPv6: "::1", "2001:db8::1"
-     * - CIDR表示法: "2001:db8::/32"
      *
      * @param input 输入字符串
      * @return true 是有效的IPv6地址

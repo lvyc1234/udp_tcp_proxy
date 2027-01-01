@@ -50,7 +50,8 @@ public:
     int                send(char* buffer, int length, const std::string& remote_addr);
     int32_t            getNatType() { return m_nat_type; }
     const std::string& getPublicAddr() { return m_public_addr; }
-    bool               isFinished() { return m_finished.load(); }
+    bool               isFinished() const { return m_finished.load(); }
+    bool               hasMapping() const { return isFinished() && !m_public_addr.empty(); }
 
     //	static uint64_t getMonotonicTimeNs()
     //	{
@@ -75,7 +76,7 @@ public:
 private:
     void    onTime();
     void    Notify();
-    int32_t SendBingdingReq(stun::BingdingReq& req, int32_t next_step);
+    void    SendBindingReq(int32_t step, bool retry = false);
 
     StunCallback                m_callback = nullptr;
     std::unique_ptr<stun::Task> m_stun_task;

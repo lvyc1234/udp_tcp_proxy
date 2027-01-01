@@ -304,7 +304,7 @@ int32_t stun::BingdingResp::ParseResp(uint8_t* data, int32_t len)
         }
         uint16_t type = RB16(data);
         offset += 2;
-        if (type != stun::BIND_RESPONSE_MSG)
+        if (type != stun::BIND_RESPONSE_MSG && type != stun::BIND_ERROR_RESPONSE_MSG)
         {
             return EC_INVAL;
         }
@@ -322,6 +322,8 @@ int32_t stun::BingdingResp::ParseResp(uint8_t* data, int32_t len)
             break;
         }
 
+        attribute_addr = {};
+        bool have_xor = false;
         while (offset < len)
         {
             if (offset + 4 > len) {
@@ -339,54 +341,45 @@ int32_t stun::BingdingResp::ParseResp(uint8_t* data, int32_t len)
                 break;
             }
 
-            if (attr_type == MAPPED_ADDRESS || attr_type == SOURCE_ADDRESS || attr_type == CHANGED_ADDRESS)
+            if (attr_type == MAPPED_ADDRESS || attr_type == XOR_MAPPED_ADDRESS ||
+                attr_type == SOURCE_ADDRESS || attr_type == RESPONSE_ORIGIN ||
+                attr_type == CHANGED_ADDRESS || attr_type == OTHER_ADDRESS)
             {
                 if (attr_len < 4) {
-                    err = -1;
-                    break;
+                    return EC_INVAL;
+                }
+                uint8_t family = data[offset + 1];
+                const int size = family == IPV4_FAMILY ? 4 : family == IPV6_FAMILY ? 16 : 0;
+                if (!size || attr_len != size + 4) {
+                    return EC_INVAL;
+                }
+                uint16_t port = RB16(data + offset + 2);
+                uint8_t bytes[16];
+                memcpy(bytes, data + offset + 4, size);
+                if (attr_type == XOR_MAPPED_ADDRESS) {
+                    // In network byte order the XOR mask begins with the cookie
+                    // and extends through the transaction ID for an IPv6 address.
+                    const uint8_t* mask = data + 4;
+                    if (memcmp(mask, MAGIC_COOKIE, sizeof(MAGIC_COOKIE)) != 0) {
+                        return EC_INVAL;
+                    }
+                    port ^= RB16(mask);
+                    for (int i = 0; i < size; ++i) {
+                        bytes[i] ^= mask[i];
+                    }
                 }
 
-                uint8_t attr_family = data[offset + 1];
-                uint16_t attr_port = RB16(data + offset + 2);
-
                 try {
-                    if (attr_family == IPV4_FAMILY && attr_len == 8) {
-                        // IPv4 address
-                        uint32_t ipv4_addr = 0;
-                        memcpy(&ipv4_addr, data + offset + 4, 4);
-
-                        // 使用正确的构造函数创建 IPv4 地址
-                        Poco::Net::IPAddress ip(&ipv4_addr, 4);
-                        Poco::Net::SocketAddress addr(ip, attr_port);
-
-                        if (attr_type == MAPPED_ADDRESS) {
-                            attribute_addr.mapped_addr = addr;
-                        }
-                        else if (attr_type == SOURCE_ADDRESS) {
-                            attribute_addr.source_addr = addr;
-                        }
-                        else if (attr_type == CHANGED_ADDRESS) {
-                            attribute_addr.changed_addr = addr;
-                        }
+                    Poco::Net::SocketAddress addr(Poco::Net::IPAddress(bytes, size), port);
+                    if (attr_type == XOR_MAPPED_ADDRESS || (attr_type == MAPPED_ADDRESS && !have_xor)) {
+                        attribute_addr.mapped_addr = addr;
+                        have_xor = attr_type == XOR_MAPPED_ADDRESS;
                     }
-                    else if (attr_family == IPV6_FAMILY && attr_len == 20) {
-                        // IPv6 address - 使用字节数组创建
-                        uint8_t ipv6_bytes[16];
-                        memcpy(ipv6_bytes, data + offset + 4, 16);
-
-                        // 使用字节数组创建 IPv6 地址
-                        Poco::Net::IPAddress ip(ipv6_bytes, 16);
-                        Poco::Net::SocketAddress addr(ip, attr_port);
-
-                        if (attr_type == MAPPED_ADDRESS) {
-                            attribute_addr.mapped_addr = addr;
-                        }
-                        else if (attr_type == SOURCE_ADDRESS) {
-                            attribute_addr.source_addr = addr;
-                        }
-                        else if (attr_type == CHANGED_ADDRESS) {
-                            attribute_addr.changed_addr = addr;
-                        }
+                    else if (attr_type == SOURCE_ADDRESS || attr_type == RESPONSE_ORIGIN) {
+                        attribute_addr.source_addr = addr;
+                    }
+                    else if (attr_type == CHANGED_ADDRESS || attr_type == OTHER_ADDRESS) {
+                        attribute_addr.changed_addr = addr;
                     }
                 }
                 catch (const Poco::Exception& e) {

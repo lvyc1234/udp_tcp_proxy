@@ -11,7 +11,9 @@
 
 namespace stun
 {
+    // Older servers echo all 16 bytes. Modern STUN uses a cookie and a 12-byte ID.
     const int32_t TRANSACTION_ID_LEN = 16;
+    const uint8_t MAGIC_COOKIE[] = { 0x21, 0x12, 0xa4, 0x42 };
 
     enum MsgType
     {
@@ -36,7 +38,10 @@ namespace stun
         MESSAGE_INTEGRITY = 0x0008,
         ERROR_CODE = 0x0009,
         UNKNOWN_ATTRIBUTES = 0x000a,
-        REFLECTED_FROM = 0x000b
+        REFLECTED_FROM = 0x000b,
+        XOR_MAPPED_ADDRESS = 0x0020,
+        RESPONSE_ORIGIN = 0x802b,
+        OTHER_ADDRESS = 0x802c
     };
 
     // change_request

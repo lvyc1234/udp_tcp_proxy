@@ -1,88 +1,108 @@
 cmake_minimum_required(VERSION 3.16)
 
+# 单配置生成器在 project() 初始化工具链时可能默认选中 Debug。
+get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT multi_config AND NOT CMAKE_BUILD_TYPE AND NOT DEFINED ENV{CMAKE_BUILD_TYPE})
+    set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
+endif()
+
 project(udp_tcp_proxy4 LANGUAGES C CXX)
 
 set(target "udp_tcp_proxy4")
-set(MY_BUILD_TYPE "release")
-
-# ------------------------------------------------------------
-# 基础设置
-# ------------------------------------------------------------
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-# set(CMAKE_POSITION_INDEPENDENT_CODE OFF) # 禁用 -fPIC
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-if(NOT CMAKE_BUILD_TYPE)
-    set(valid_build_types Debug Release RelWithDebInfo MinSizeRel)
-    set(CMAKE_BUILD_TYPE "Release" CACHE STRING "" FORCE)
-    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS ${valid_build_types})
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-if(CMAKE_BUILD_TYPE MATCHES "[Dd]ebug")               # 当构建类型是 Debug 时执行以下配置
-    set(MY_BUILD_TYPE debug)
-    message(STATUS "debug build: enabling -g -O0")   # 打印一条提示消息
-    set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -O0 -g -fno-inline")  # Debug 模式关闭优化并启用调试符号，关闭 inline
-    set(CMAKE_C_FLAGS_DEBUG   "${CMAKE_CXX_FLAGS_DEBUG} -g -O0")              # C 同上
-else()
-    message(STATUS "release build: enabling -g -O2")   # 打印一条提示消息
-    set(CMAKE_CXX_FLAGS_RELEASE "-O2 -g")
-    set(MY_BUILD_TYPE release)
-endif()
-
-# ------------------------------------------------------------
-# 定义third_party 路径
-# ------------------------------------------------------------
-set(THIRD_PARTY_DIR ${CMAKE_SOURCE_DIR}/third_party)    # 设置第三方库路径 third_party
-
-# ------------------------------------------------------------
-# 初始化三方库路径
-# ------------------------------------------------------------
-# 平台判断
-set(MY_PLATFORM "")
-if (WIN32)
+set(THIRD_PARTY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+if(WIN32)
     set(MY_PLATFORM windows)
-elseif (ANDROID)
+elseif(ANDROID)
     set(MY_PLATFORM android)
-elseif (APPLE)
+elseif(APPLE)
     set(MY_PLATFORM macos)
-elseif (UNIX)
+elseif(UNIX)
     set(MY_PLATFORM linux)
 else()
     message(FATAL_ERROR "Unsupported platform: ${CMAKE_SYSTEM_NAME}")
 endif()
 
-# 系统架构判断
-if (CMAKE_SIZEOF_VOID_P EQUAL 8)
-    set(CPU_BITS "64")
-else()
-    set(CPU_BITS "32")
+# 使用目标架构。Visual Studio 的宿主和目标处理器可能不同。
+set(processor "${CMAKE_SYSTEM_PROCESSOR}")
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID)
+    set(processor "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
+elseif(APPLE AND CMAKE_OSX_ARCHITECTURES MATCHES "^(arm64|x86_64)$")
+    set(processor "${CMAKE_OSX_ARCHITECTURES}")
 endif()
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+string(TOLOWER "${processor}" processor)
+math(EXPR CPU_BITS "${CMAKE_SIZEOF_VOID_P} * 8")
+if(processor MATCHES "^(aarch64|arm)")
     set(CPU_TYPE arm)
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "arm|armv7")
-    set(CPU_TYPE arm)
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64")
-    set(CPU_TYPE amd)
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "i386|i686|x86")
+elseif(processor MATCHES "^(x86|amd64|x64|i[3-6]86)")
     set(CPU_TYPE amd)
 else()
-    message(FATAL_ERROR "Unknown CPU arch: ${CMAKE_SYSTEM_PROCESSOR}")
+    message(FATAL_ERROR "Unknown CPU arch: ${processor}")
 endif()
 
-set(LIB_DIR ${THIRD_PARTY_DIR}/lib/${MY_PLATFORM}_${CPU_TYPE}${CPU_BITS}_${MY_BUILD_TYPE})
-if (NOT EXISTS "${LIB_DIR}")
-    message(FATAL_ERROR "Not supported in the current environment LIB_DIR not exist: ${LIB_DIR}")
+# 只链接程序直接使用的静态库，避免误选同目录中的其他版本和可选 POCO 组件。
+set(lib_root "${THIRD_PARTY_DIR}/lib")
+foreach(config IN ITEMS debug release)
+    set(lib_dir "${lib_root}/${MY_PLATFORM}_${CPU_TYPE}${CPU_BITS}_${config}")
+    if(NOT IS_DIRECTORY "${lib_dir}")
+        if(MSVC AND CPU_TYPE STREQUAL "amd" AND CPU_BITS EQUAL 64 AND config STREQUAL "release"
+                AND IS_DIRECTORY "${lib_root}/x64/Win/Release")
+            set(lib_dir "${lib_root}/x64/Win/Release")
+        elseif(APPLE AND IS_DIRECTORY "${lib_root}/darwin_${CPU_TYPE}${CPU_BITS}_${config}")
+            set(lib_dir "${lib_root}/darwin_${CPU_TYPE}${CPU_BITS}_${config}")
+        endif()
+    endif()
+    set(${config}_dir "${lib_dir}")
+    set(poco_suffix "")
+    set(log_suffix "S")
+    if(MSVC)
+        set(poco_suffix "mt")
+    endif()
+    if(config STREQUAL "debug")
+        string(APPEND poco_suffix "d")
+        string(APPEND log_suffix "D")
+    endif()
+
+    set(prefix "${lib_dir}/${CMAKE_STATIC_LIBRARY_PREFIX}")
+    set(ext "${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    set(log_lib "${prefix}log4cplus${log_suffix}${ext}")
+    if(NOT MSVC AND NOT EXISTS "${log_lib}" AND EXISTS "${prefix}log4cplus${ext}")
+        set(log_lib "${prefix}log4cplus${ext}")
+    endif()
+    set(${config}_libs
+        "${prefix}PocoNet${poco_suffix}${ext}"
+        "${prefix}PocoJSON${poco_suffix}${ext}"
+        "${prefix}PocoFoundation${poco_suffix}${ext}"
+        "${log_lib}"
+        "${lib_dir}/libuv${ext}"
+        "${lib_dir}/libsodium${ext}")
+endforeach()
+
+if(NOT multi_config)
+    string(TOLOWER "${CMAKE_BUILD_TYPE}" config)
+    if(config STREQUAL "debug")
+        set(LIB_DIR "${debug_dir}")
+    else()
+        set(LIB_DIR "${release_dir}")
+    endif()
+    if(NOT IS_DIRECTORY "${LIB_DIR}")
+        message(FATAL_ERROR "Missing dependency directory: ${LIB_DIR}")
+    endif()
+    message(STATUS "LIB_DIR = ${LIB_DIR}")
 endif()
-message(STATUS "LIB_DIR = ${LIB_DIR}")
-
-
-link_directories(${LIB_DIR})
 
 # ------------------------------------------------------------
 # 项目源码
 # ------------------------------------------------------------
-file(GLOB_RECURSE PROJECT_SOURCES                       # 递归收集项目源码文件
+file(GLOB_RECURSE PROJECT_SOURCES CONFIGURE_DEPENDS     # 递归收集项目源码文件
     udp_tcp_proxy4/src/*.cpp
     udp_tcp_proxy4/utils/*.cpp
 )
@@ -117,51 +137,22 @@ target_include_directories(${target}
         # ${THIRD_PARTY_DIR}/include/log4cplus
         ${THIRD_PARTY_DIR}/include
 )
-message(STATUS "include = ${THIRD_PARTY_DIR}/include/libuv")
 
-# 添加三方库
-if (WIN32)
-    file(GLOB THIRD_LIBS "${LIB_DIR}/*.lib")
+target_compile_definitions(${target} PRIVATE POCO_STATIC POCO_NO_AUTOMATIC_LIBS)
+target_link_libraries(${target} PRIVATE
+    "$<$<CONFIG:Debug>:${debug_libs}>"
+    "$<$<NOT:$<CONFIG:Debug>>:${release_libs}>"
+    kcp)
+
+if(WIN32)
+    target_link_libraries(${target} PRIVATE ws2_32 iphlpapi userenv psapi shell32 dbghelp)
 else()
-    file(GLOB THIRD_LIBS "${LIB_DIR}/*.a")
+    find_package(Threads REQUIRED)
+    target_link_libraries(${target} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(${target} PRIVATE rt)
+    endif()
 endif()
-
-if(CMAKE_BUILD_TYPE MATCHES "[Dd]ebug")
-    # Poco Debug库后缀是d
-    set(POCO_LIB_SUFFIX "d")
-else()
-    # Poco Release库无后缀
-    set(POCO_LIB_SUFFIX "")
-endif()
-
-set(POCO_LIBS
-    PocoZip${POCO_LIB_SUFFIX}
-    PocoXML${POCO_LIB_SUFFIX}
-    PocoUtil${POCO_LIB_SUFFIX}
-    PocoRedis${POCO_LIB_SUFFIX}
-    PocoPrometheus${POCO_LIB_SUFFIX}
-    PocoNetSSL${POCO_LIB_SUFFIX}
-    PocoNet${POCO_LIB_SUFFIX}
-    PocoMongoDB${POCO_LIB_SUFFIX}
-    PocoJWT${POCO_LIB_SUFFIX}
-    PocoJSON${POCO_LIB_SUFFIX}
-    PocoEncodings${POCO_LIB_SUFFIX}
-    PocoDataSQLite${POCO_LIB_SUFFIX}
-    PocoData${POCO_LIB_SUFFIX}
-    PocoCrypto${POCO_LIB_SUFFIX}
-    PocoActiveRecord${POCO_LIB_SUFFIX}
-    PocoFoundation${POCO_LIB_SUFFIX}  # 核心库，放最后
-)
-message(STATUS "POCO_LIB_SUFFIX = ${POCO_LIB_SUFFIX}")
-
-target_link_libraries(udp_tcp_proxy4 
-    PRIVATE
-        ${THIRD_LIBS}
-        ${POCO_LIBS}
-        kcp
-)
-
-
 
 # other
 # cmake -DCMAKE_BUILD_TYPE=debug ..

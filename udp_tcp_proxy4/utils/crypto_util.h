@@ -9,7 +9,7 @@ class CryptoUtil
 public:
     static void CryptoKeypair(std::string& pk, std::string& sk);
 
-    static void DeriveSessionKey(std::string& rx, std::string& tx, const std::string& my_pk, const std::string& my_sk,
+    static bool DeriveSessionKey(std::string& rx, std::string& tx, const std::string& my_pk, const std::string& my_sk,
                                  const std::string& peer_pk, bool is_client);
 
     static void KeypairFromString(std::string& pk, std::string& sk, const std::string& text);

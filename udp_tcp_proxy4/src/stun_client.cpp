@@ -2,13 +2,21 @@
 #include "logger.h"
 #include "poco_ip_addr_util.h"
 #include <Poco/UUIDGenerator.h>
+#include <chrono>
 
-#define CHECK_FINISH 0
 #define CHECK_NOT_NAT 1
 #define CHECK_NOT_NAT_NOT_FIREWALL 2
 #define CHECK_IS_FULL_CONE_NAT 3
 #define CHECK_NOT_SYMMETRIC 4
 #define CHECK_IS_RESTRICTED_CONE_NAT 5
+
+static constexpr int STUN_RETRY_MS = 500;
+
+static int64_t SteadyMillis()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 StunClient::StunClient(Poco::Net::DatagramSocket* socket) : m_local_addr(socket->address()), m_udp_server(socket)
 {
@@ -30,15 +38,13 @@ void StunClient::Start(const std::string& remote_ip, Poco::UInt16 remote_port)
     m_nat_type = UNKNOWN_NAT;
     m_public_addr.clear();
     m_stun_task         = std::make_unique<stun::Task>();
-    m_stun_task->step   = CHECK_NOT_NAT;
     m_stun_task->server = Poco::Net::SocketAddress(remote_ip, remote_port);
 
-    m_udp_server.setBlockingTime(1000);
-    stun::BingdingReq req(m_stun_task.get(), false, false);
-    SendBingdingReq(req, m_stun_task->step);
-    // Retry the same transaction before the receive callback can advance it.
-    m_udp_server.send(req.data, req.req_len, m_stun_task->server);
-    m_udp_server.start();
+    m_udp_server.setBlockingTime(STUN_RETRY_MS);
+    SendBindingReq(CHECK_NOT_NAT);
+    if (m_stun_task) {
+        m_udp_server.start();
+    }
 }
 
 int StunClient::Recv(int32_t err, char* buffer, int len, const Poco::Net::SocketAddress& remote)
@@ -48,113 +54,87 @@ int StunClient::Recv(int32_t err, char* buffer, int len, const Poco::Net::Socket
     }
     if (err) {
         LOG_ERROR("StunClient::Recv error err:" << err);
-        m_stun_task->nat_type = UDP_BLOCKED;
+        if (m_public_addr.empty()) {
+            m_stun_task->nat_type = UDP_BLOCKED;
+        }
         Notify();
         return 0;
     }
-    if (len <= 0) {
+    if (len < 20 || std::memcmp(buffer + 4, m_stun_task->transaction_id.data(), stun::TRANSACTION_ID_LEN) != 0) {
+        // Timeouts must progress even if late packets keep the socket readable.
         onTime();
-        return err;
+        return 0;
     }
 
-    do {
-        uint8_t* payload = (uint8_t*)buffer;
-        {
-            std::string result;
+    stun::BingdingResp resp;
+    if (resp.ParseResp(reinterpret_cast<uint8_t*>(buffer), len) != 0) {
+        onTime();
+        return 0;
+    }
+    if (resp.resp_type == stun::BIND_ERROR_RESPONSE_MSG) {
+        // A server may support Binding but reject CHANGE-REQUEST.
+        Notify();
+        return 0;
+    }
+    const auto& mapped = resp.attribute_addr.mapped_addr;
+    if (!mapped.port() || mapped.host().isWildcard() || mapped.family() != m_local_addr.family()) {
+        onTime();
+        return 0;
+    }
 
-            result = stun::Bytes2HexString((uint8_t*)buffer, len);
-            LOG_DEBUG("recv msg:" << result.c_str() << ", from :" << remote.toString());
-        }
-        if (len <= 4) {
-            LOG_ERROR("recv msg len:" << len << " to loss, m_stun_task:" << m_stun_task.get());
-            break;
-        }
-        stun::BingdingResp resp;
-        err = resp.ParseResp(payload, len);
-        if (err) {
-            break;
-        }
-        if (resp.resp_type != stun::BIND_RESPONSE_MSG) {
-            LOG_ERROR("resp type error type:" << resp.resp_type);
-            break;
-        }
-        // An earlier retry may arrive after the transaction has advanced.
-        if (resp.transaction_id != m_stun_task->transaction_id) {
-            break;
-        }
-        const auto& mapped = resp.attribute_addr.mapped_addr;
-        if (!mapped.port() || mapped.host().isWildcard()) {
-            break;
-        }
-
+    auto& task = *m_stun_task;
+    if (task.step == CHECK_NOT_NAT) {
+        m_public_addr = mapped.toString();
         LOG_DEBUG("recv msg attribute_addr mapped_addr:"
                   << resp.attribute_addr.mapped_addr.toString()
                   << ", source_addr:" << resp.attribute_addr.source_addr.toString()
                   << ", changed_addr:" << resp.attribute_addr.changed_addr.toString());
 
-        // Compare endpoint values, not the addresses of two sockaddr objects.
-        // Preserve CHANGED-ADDRESS when SOURCE-ADDRESS is absent.
-        if (resp.attribute_addr.source_addr != remote) {
-            if (resp.attribute_addr.changed_addr.port() == 0) {
-                resp.attribute_addr.changed_addr = resp.attribute_addr.source_addr;
-            }
-            resp.attribute_addr.source_addr = remote;
+        // A mapping-only server cannot run the optional NAT behavior tests.
+        const auto& alternate = resp.attribute_addr.changed_addr;
+        if (!alternate.port() || alternate.host().isWildcard() || alternate.family() != remote.family()
+            || alternate == remote) {
+            Notify();
+            return 0;
         }
+        resp.attribute_addr.source_addr = remote;
+        task.attribute_addrs.push_back(resp.attribute_addr);
 
-        m_stun_task->attribute_addrs.push_back(resp.attribute_addr);
-        if (m_public_addr.empty()) {
-            m_public_addr = mapped.toString();
-        }
-
-        LOG_DEBUG("OnRead step:" << m_stun_task->step);
-        if (m_stun_task->step == CHECK_NOT_NAT) {
-            bool local = m_local_addr == mapped;
-            if (m_local_addr.host().isWildcard() && m_local_addr.port() == mapped.port()) {
-                local = mapped.host().isLoopback();
-                for (const auto& address: PocoIpUtils::getIPv4Addresses()) {
-                    if (address == mapped.host().toString()) {
-                        local = true;
-                        break;
-                    }
+        bool local = m_local_addr == mapped;
+        if (m_local_addr.host().isWildcard() && m_local_addr.port() == mapped.port()) {
+            local = mapped.host().isLoopback();
+            for (const auto& address: PocoIpUtils::getIPv4Addresses()) {
+                if (address == mapped.host().toString()) {
+                    local = true;
+                    break;
                 }
             }
-            const int next_step = local ? CHECK_NOT_NAT_NOT_FIREWALL : CHECK_IS_FULL_CONE_NAT;
-            stun::BingdingReq req(m_stun_task.get(), true, true);
-            SendBingdingReq(req, next_step);
-        } else if (m_stun_task->step == CHECK_NOT_NAT_NOT_FIREWALL) {
-            m_stun_task->nat_type = NO_NAT;
-            Notify();
-            break;
-        } else if (m_stun_task->step == CHECK_IS_FULL_CONE_NAT) {
-            m_stun_task->nat_type = FULL_CONE_NAT;
-            Notify();
-            break;
-        } else if (m_stun_task->step == CHECK_NOT_SYMMETRIC) {
-            // A port-only change also constitutes a different mapping.
-            if (m_stun_task->attribute_addrs.front().mapped_addr != mapped) {
-                m_stun_task->nat_type = SYMMETRIC_NAT;
-                m_stun_task->step     = CHECK_FINISH;
-                Notify();
-                break;
-            }
-
-            m_stun_task->server = m_stun_task->attribute_addrs[0].source_addr;
-            stun::BingdingReq req(m_stun_task.get(), false, true);
-            SendBingdingReq(req, CHECK_IS_RESTRICTED_CONE_NAT);
-        } else if (m_stun_task->step == CHECK_IS_RESTRICTED_CONE_NAT) {
-            m_stun_task->nat_type = RESTRICTED_CONE_NAT;
-            m_stun_task->step     = CHECK_FINISH;
-            Notify();
-            break;
-        } else {
-            m_stun_task->nat_type = UDP_BLOCKED;
-            m_stun_task->step     = CHECK_FINISH;
-            Notify();
-            break;
         }
-
-    } while (0);
-
+        SendBindingReq(local ? CHECK_NOT_NAT_NOT_FIREWALL : CHECK_IS_FULL_CONE_NAT);
+    } else if (task.step == CHECK_NOT_SYMMETRIC) {
+        // A port-only change also constitutes a different mapping.
+        if (task.attribute_addrs.front().mapped_addr != mapped) {
+            task.nat_type = SYMMETRIC_NAT;
+            Notify();
+        } else {
+            task.server = task.attribute_addrs.front().source_addr;
+            SendBindingReq(CHECK_IS_RESTRICTED_CONE_NAT);
+        }
+    } else {
+        // An unchanged source means the server ignored CHANGE-REQUEST.
+        const bool changed_ip = remote.host() != task.server.host();
+        const bool changed_port = remote.port() != task.server.port();
+        if (changed_port && changed_ip) {
+            if (task.step == CHECK_NOT_NAT_NOT_FIREWALL) {
+                task.nat_type = NO_NAT;
+            } else if (task.step == CHECK_IS_FULL_CONE_NAT) {
+                task.nat_type = FULL_CONE_NAT;
+            }
+        } else if (changed_port && task.step == CHECK_IS_RESTRICTED_CONE_NAT) {
+            task.nat_type = RESTRICTED_CONE_NAT;
+        }
+        Notify();
+    }
     return 0;
 }
 
@@ -175,47 +155,26 @@ int StunClient::send(char* buffer, int len, const std::string& remote_addr)
 
 void StunClient::onTime()
 {
-    if (m_stun_task) {
-        if (m_stun_task->nat_type != UNKNOWN_NAT) {
-            Notify();
-            return;
-        }
-        // if (m_stun_task->last_send_time + datetime::MILLISECOND * 500 >= now)
-        //{
-        //	//LOG_INFO("is not to time break last_send_time:" << m_stun_task->last_send_time);
-        //	return;
-        // }
-        int32_t step = m_stun_task->step;
-        LOG_DEBUG("OnTime step:" << step);
-        if (step == CHECK_NOT_NAT || step == CHECK_NOT_SYMMETRIC) {
-            m_stun_task->nat_type = UDP_BLOCKED;
-            LOG_ERROR("CheckNatType all stun server fail");
-            Notify();
-            return;
-        } else if (step == CHECK_NOT_NAT_NOT_FIREWALL) {
-            m_stun_task->nat_type = SYMMETRIC_NAT;
-            Notify();
-            return;
-        } else if (step == CHECK_IS_FULL_CONE_NAT) {
-            if (m_stun_task->attribute_addrs.size() != 1 ||
-                m_stun_task->attribute_addrs.front().changed_addr.port() == 0) {
-                LOG_ERROR("STUN response has no alternate endpoint");
-                Notify();
-                return;
-            }
-            m_stun_task->server = m_stun_task->attribute_addrs[0].changed_addr;
-            stun::BingdingReq req(m_stun_task.get(), false, false);
-            SendBingdingReq(req, CHECK_NOT_SYMMETRIC);
-        } else if (step == CHECK_IS_RESTRICTED_CONE_NAT) {
-            m_stun_task->nat_type = PORT_RESTRICTED_CONE_NAT;
-            Notify();
-            return;
-        } else {
-            m_stun_task->nat_type = UDP_BLOCKED;
-            Notify();
-            return;
-        }
+    auto& task = *m_stun_task;
+    if (SteadyMillis() - task.last_send_time < STUN_RETRY_MS) {
+        return;
     }
+    if (task.retry_num == 0) {
+        SendBindingReq(task.step, true);
+        return;
+    }
+    if (task.step == CHECK_IS_FULL_CONE_NAT) {
+        task.server = task.attribute_addrs.front().changed_addr;
+        SendBindingReq(CHECK_NOT_SYMMETRIC);
+        return;
+    }
+    if (task.step == CHECK_NOT_NAT) {
+        task.nat_type = UDP_BLOCKED;
+    } else if (task.step == CHECK_IS_RESTRICTED_CONE_NAT) {
+        task.nat_type = PORT_RESTRICTED_CONE_NAT;
+    }
+    // Missing alternate replies leave the NAT type unknown, not the mapping.
+    Notify();
 }
 
 void StunClient::Notify()
@@ -226,24 +185,27 @@ void StunClient::Notify()
     LOG_INFO("Notify nat_type:" << m_nat_type);
     if (m_callback) {
         m_callback(m_nat_type, m_public_addr);
-    } else {
-        LOG_WARN("StunClient::Notify m_callback is null, nat_type:" << m_nat_type
-                                                                    << ", public_addr:" << m_public_addr);
     }
     m_finished = true;
 }
 
-int32_t StunClient::SendBingdingReq(stun::BingdingReq& req, int32_t next_step)
+void StunClient::SendBindingReq(int32_t step, bool retry)
 {
-    int32_t err = 0;
-    do {
-        m_stun_task->transaction_id = Poco::UUIDGenerator::defaultGenerator().createRandom().toString().substr(0, 16);
-        err                         = req.BuildReq();
-        if (err) {
-            LOG_ERROR("BuildReq fail err:" << err);
-        }
-        req.task->step = next_step;
-        err            = send((char*)req.data, req.req_len, m_stun_task->server);
-    } while (0);
-    return err;
+    auto& task = *m_stun_task;
+    if (retry) {
+        ++task.retry_num;
+    } else {
+        task.step = step;
+        task.retry_num = 0;
+        task.transaction_id.resize(stun::TRANSACTION_ID_LEN);
+        Poco::UUIDGenerator::defaultGenerator().createRandom().copyTo(task.transaction_id.data());
+        std::memcpy(task.transaction_id.data(), stun::MAGIC_COOKIE, sizeof(stun::MAGIC_COOKIE));
+    }
+    const bool change_ip = step == CHECK_NOT_NAT_NOT_FIREWALL || step == CHECK_IS_FULL_CONE_NAT;
+    stun::BingdingReq req(&task, change_ip, change_ip || step == CHECK_IS_RESTRICTED_CONE_NAT);
+    task.last_send_time = SteadyMillis();
+    if (req.BuildReq() != 0 || m_udp_server.send(req.data, req.req_len, task.server) != req.req_len) {
+        LOG_ERROR("STUN binding request failed at step " << step);
+        Notify();
+    }
 }

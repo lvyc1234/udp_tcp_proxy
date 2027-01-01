@@ -1,6 +1,7 @@
 #ifndef __WORKER_H__
 #define __WORKER_H__
 
+#include <atomic>
 #include <cstdint>
 
 #include "Poco/Timer.h"
@@ -218,14 +219,10 @@ public:
     virtual void OnTaskEvent(WorkerTaskEventInfo* task_event_info);
 
     static void UvTcpAllocReadBuffer(uv_handle_t* handle, size_t suggested_size, uv_buf_t* buf);
-    static void UvUdpAllocReadBuffer(uv_handle_t* handle, size_t suggested_size, uv_buf_t* buf);
     static void PollEventCb(uv_poll_t* handle, int status, int events);
     static void TcpConnectionEventCb(uv_stream_t* server, int status);
     static void TcpReadEventCb(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf);
-    static void UdpReadEventCb(uv_udp_t* handle, ssize_t nread, const uv_buf_t* buf, const struct sockaddr* addr,
-                               unsigned flags);
     static void TcpWriteFinishEventCb(uv_write_t* req, int status);
-    static void UdpWriteFinishEventCb(uv_udp_send_t* req, int status);
     static void UvHandleCloseEventCb(uv_handle_t* handle);
 
 protected:
@@ -306,18 +303,14 @@ private:
     bool m_back_can_read   = false;
     bool m_back_can_write  = false;
 
-    int64_t    m_output_to_front_package = 0; // 向内部输出包数量
-    int64_t    m_output_to_back_package  = 0; // 向外部输出包数量
-    int64_t    m_recv_from_front_package = 0; // 从内部接收包数量
-    int64_t    m_recv_from_back_package  = 0; // 从外部接收包数量
-    int64_t    m_output_to_front_bytes   = 0; // 向内部输出字节数
-    int64_t    m_output_to_back_bytes    = 0; // 向外部输出字节数
-    int64_t    m_recv_from_front_bytes   = 0; // 从内部接收字节数
-    int64_t    m_recv_from_back_bytes    = 0; // 从外部接收字节数
-    std::mutex m_output_to_front_mutex;
-    std::mutex m_output_to_back_mutex;
-    std::mutex m_recv_from_front_mutex;
-    std::mutex m_recv_from_back_mutex;
+    std::atomic<int64_t> m_output_to_front_package {0}; // 向内部输出包数量
+    std::atomic<int64_t> m_output_to_back_package  {0}; // 向外部输出包数量
+    std::atomic<int64_t> m_recv_from_front_package {0}; // 从内部接收包数量
+    std::atomic<int64_t> m_recv_from_back_package  {0}; // 从外部接收包数量
+    std::atomic<int64_t> m_output_to_front_bytes   {0}; // 向内部输出字节数
+    std::atomic<int64_t> m_output_to_back_bytes    {0}; // 向外部输出字节数
+    std::atomic<int64_t> m_recv_from_front_bytes   {0}; // 从内部接收字节数
+    std::atomic<int64_t> m_recv_from_back_bytes    {0}; // 从外部接收字节数
     int64_t    m_last_output_to_front_package = 0; // 上一次统计向内部输出包数量
     int64_t    m_last_output_to_back_package  = 0; // 上一次统计向外部输出包数量
     int64_t    m_last_recv_from_front_package = 0; // 上一次统计从内部接收包数量

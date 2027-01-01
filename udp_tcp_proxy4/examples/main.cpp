@@ -12,6 +12,9 @@
 #include <thread>
 #include <vector>
 
+#include <Poco/String.h>
+#include <Poco/UTF8Encoding.h>
+
 #include "crypto_util.h"
 #include "logger.h"
 #include "poco_http_req.h"
@@ -108,21 +111,6 @@ struct AppConfig
     std::string stun_addr;
 };
 
-std::string TrimString(const std::string& str)
-{
-    // 找到第一个非空白、非控制字符的位置
-    size_t start = str.find_first_not_of(" \t\r\n\v\f");
-    if (start == std::string::npos) {
-        return ""; // 全是空白字符，返回空字符串
-    }
-
-    // 找到最后一个非空白、非控制字符的位置
-    size_t end = str.find_last_not_of(" \t\r\n\v\f");
-
-    // 截取有效部分并返回
-    return str.substr(start, end - start + 1);
-}
-
 std::string GetAbsolutePath(const std::string& rel)
 {
 #ifdef _WIN32
@@ -146,15 +134,12 @@ static std::string NormalizeIPv6(std::string addr)
     if (addr.size() > 2 && addr.front() == '[' && addr.back() == ']') {
         addr = addr.substr(1, addr.size() - 2);
     }
-    auto pos = addr.find('%');
-    if (pos != 0 && pos != std::string::npos) {
-        addr.erase(pos);
+    const auto zone = addr.find('%');
+    if (zone != std::string::npos && zone + 1 < addr.size()
+        && addr.find_first_of("[]:% \t\r\n", zone + 1) == std::string::npos) {
+        addr.erase(zone);
     }
-    Poco::Net::IPAddress ip;
-    if (Poco::Net::IPAddress::tryParse(addr, ip) && ip.family() == Poco::Net::IPAddress::IPv6) {
-        return ip.toString();
-    }
-    return addr;
+    return PocoIpUtils::isIpv6Addr(addr) ? Poco::Net::IPAddress(addr).toString() : addr;
 }
 
 static int ParseConfigInt(const std::string& value)
@@ -170,35 +155,28 @@ static int ParseConfigInt(const std::string& value)
 // ================= 配置文件读取 txt =================
 bool LoadConfigFromTxt(const std::string& path, AppConfig& cfg)
 {
-    bool          res = true;
     std::ifstream file(path);
     if (!file.is_open()) {
         std::cerr << "open config file failed: " << path << " (absolute: " << GetAbsolutePath(path) << ")\n";
-        res = false;
-        return res;
+        return false;
     }
 
     std::string line;
+    size_t      line_no = 0;
     while (std::getline(file, line)) {
-        // 第一步：清理整行的前后空白和控制字符
-        std::string clean_line = TrimString(line);
-        if (clean_line.empty() || clean_line[0] == '#')
-            continue;
-
-        auto pos = clean_line.find('=');
-        if (pos == std::string::npos)
-            continue;
-
-        // 第二步：分别清理key和val的空白字符
-        std::string key = TrimString(clean_line.substr(0, pos));
-        std::string val = TrimString(clean_line.substr(pos + 1));
-
-        // 空值跳过（避免转换int时出错）
-        if (val.empty() && key != "udp_client_idle_ms") {
+        if (++line_no == 1 && line.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+            line.erase(0, 3); // Windows 编辑器写入的 UTF-8 BOM
+        }
+        const auto pos = line.find('=');
+        if (pos == std::string::npos) {
             continue;
         }
-
-        try { // 增加异常捕获，避免非法数值导致程序崩溃
+        const auto key = Poco::trim(line.substr(0, pos));
+        if (key.empty() || key.front() == '#') {
+            continue;
+        }
+        const auto val = Poco::trim(line.substr(pos + 1));
+        try {
             if ((key == "is_producer" || key == "use_ipv6" || key == "custom_agreed_key_gen")
                 && val != "0" && val != "1") {
                 throw std::invalid_argument("expected 0 or 1");
@@ -244,18 +222,19 @@ bool LoadConfigFromTxt(const std::string& path, AppConfig& cfg)
                 cfg.stun_addr = val;
 
         } catch (const std::exception& e) {
-            std::cerr << "parse config error, key: " << key << ", val: " << val << ", error: " << e.what() << std::endl;
-            // 解析错误时可以选择返回false，也可以忽略该字段继续
-            res = false;
-            break;
+            std::cerr << path << ":" << line_no << ": invalid " << key << " (" << e.what() << ")" << std::endl;
+            return false;
         }
+    }
+    if (file.bad()) {
+        std::cerr << "Cannot read config file: " << path << std::endl;
+        return false;
     }
     if (cfg.use_ipv6) {
         cfg.ipv6_addr_my   = NormalizeIPv6(cfg.ipv6_addr_my);
         cfg.ipv6_addr_peer = NormalizeIPv6(cfg.ipv6_addr_peer);
     }
-    file.close();
-    return res;
+    return true;
 }
 
 int start_tcp2kcp2udp(int args, char* argv[])
@@ -785,9 +764,10 @@ static bool ValidateUdpConfig(const AppConfig& cfg)
         std::cerr << "proxy_local_port and remote_proxy_port must be between 1 and 65535." << std::endl;
         return false;
     }
-    Poco::Net::IPAddress addr;
-    if (!Poco::Net::IPAddress::tryParse(cfg.proxy_local_ip, addr)
-        || !Poco::Net::IPAddress::tryParse(cfg.remote_proxy_ip, addr)) {
+    auto valid_ip = [](const std::string& ip) {
+        return PocoIpUtils::isIpv4Addr(ip) || PocoIpUtils::isIpv6Addr(ip);
+    };
+    if (!valid_ip(cfg.proxy_local_ip) || !valid_ip(cfg.remote_proxy_ip)) {
         std::cerr << "proxy_local_ip and remote_proxy_ip must be valid IP addresses." << std::endl;
         return false;
     }
@@ -819,6 +799,105 @@ static void RequestUdpStop(int)
     udp_stop_requested.store(true, std::memory_order_relaxed);
 }
 
+// 控制台只接收角色、十六进制配对码或地址。兼容 UTF-8 和中文 Windows 控制台的全角输入。
+static std::string ReadUdpInput()
+{
+    std::string line;
+    if (!std::getline(std::cin, line)) {
+        return {};
+    }
+    const auto* bytes = reinterpret_cast<const unsigned char*>(line.data());
+    Poco::UTF8Encoding utf8;
+    std::string text;
+    for (size_t i = 0; i < line.size(); ++i) {
+        int c = bytes[i];
+        if (c < 128) {
+            text += static_cast<char>(c);
+            continue;
+        }
+        if (c == 0xA3 && i + 1 < line.size() && bytes[i + 1] >= 0xA1 && bytes[i + 1] <= 0xFE) {
+            c = bytes[++i] - 0x80; // GBK 全角 ASCII
+        } else if (c == 0xA1 && i + 1 < line.size()) {
+            const int next = bytes[++i];
+            if (next == 0xA1) c = ' ';
+            else if (next == 0xA3) c = '.';
+            else if (next == 0xBE) c = '[';
+            else if (next == 0xBF) c = ']';
+            else return line;
+        } else if (i + 2 < line.size()) {
+            c = utf8.queryConvert(bytes + i, 3);
+            i += 2;
+            if (c >= 0xFF01 && c <= 0xFF5E) c -= 0xFEE0;
+            else if (c == 0x3000) c = ' ';
+            else if (c == 0x3002) c = '.';
+            else if (c == 0x3010) c = '[';
+            else if (c == 0x3011) c = ']';
+            else if (c == 0xFEFF && i == 2) continue;
+            else return line;
+        } else {
+            return line;
+        }
+        text += static_cast<char>(c);
+    }
+    return Poco::trim(text);
+}
+
+static bool ReadUdpPeer(const AppConfig& cfg, const ProxyInfo& local, std::string& ip, int& port)
+{
+    std::string endpoint;
+    if (cfg.pair_key == "not") {
+        std::cout << "Share this address with the peer: " << local.local_hole_addr_str << std::endl;
+        std::cout << "Enter remote hole_addr:";
+        endpoint = ReadUdpInput();
+    } else {
+        const auto key   = CryptoUtil::GenerateDeterministicHash(cfg.pair_key);
+        const auto bytes = CryptoUtil::Encrypt(key, ProxyInfo::Encode(local));
+        if (bytes.empty()) {
+            std::cerr << "Cannot create local pairing information." << std::endl;
+            return false;
+        }
+        auto code = CryptoUtil::Bytes2HexString(bytes.data(), bytes.size());
+        code.erase(std::remove(code.begin(), code.end(), ' '), code.end());
+        std::cout << "Share the pairing information between begin and end:\nbegin\n" << code << "\nend" << std::endl;
+        std::cout << "Enter remote environment information ciphertext: ";
+        code = ReadUdpInput();
+        code.erase(std::remove_if(code.begin(), code.end(), [](unsigned char c) { return std::isspace(c); }), code.end());
+        if (code.empty()) {
+            std::cerr << "Missing remote pairing information." << std::endl;
+            return false;
+        }
+        if (code.size() % 2 || code.size() <= 2 * CryptoUtil::AEAD_OVERHEAD) {
+            std::cerr << "Incomplete remote pairing information." << std::endl;
+            return false;
+        }
+        if (code.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+            std::cerr << "Invalid remote pairing information. Paste only the hexadecimal text." << std::endl;
+            return false;
+        }
+        const auto decoded = CryptoUtil::Decrypt(key, CryptoUtil::HexString2Bytes(code));
+        if (decoded.empty()) {
+            std::cerr << "Cannot read pairing information. Check pair_key and the copied text." << std::endl;
+            return false;
+        }
+        const auto remote = ProxyInfo::Decode(decoded);
+        const auto error  = local.IsPair(remote);
+        if (!error.empty()) {
+            std::cerr << error << "pair fail" << std::endl;
+            LOG_ERROR(error << "pair fail");
+            return false;
+        }
+        endpoint = remote.local_hole_addr_str;
+    }
+
+    if (!PocoIpUtils::parseIpPort(endpoint, ip, port) || cfg.use_ipv6 != (ip.find(':') != std::string::npos)
+        || Poco::Net::IPAddress(ip).isWildcard()) {
+        std::cerr << "Invalid remote UDP address. Use " << (cfg.use_ipv6 ? "[IPv6]:port" : "IPv4:port")
+                  << " with a port between 1 and 65535." << std::endl;
+        return false;
+    }
+    return true;
+}
+
 int start_udp2udp(int args, char* argv[])
 {
     AppConfig cfg;
@@ -834,10 +913,6 @@ int start_udp2udp(int args, char* argv[])
     const bool  IS_TEST         = cfg.is_test;
     bool        is_producer     = cfg.is_producer;
     const bool  use_ipv6        = cfg.use_ipv6;
-    std::string pair_key        = IS_TEST ? "proxy_pair_key" : cfg.pair_key;
-    int         local_hole_port = cfg.local_hole_port;
-    int         reliable_type   = cfg.reliable_type;
-    int         encrypt_type    = IS_TEST ? -1 : cfg.encrypt_type;
     Poco::Net::SocketAddress stun_addr;
     if (!IS_TEST && !use_ipv6) {
         try {
@@ -852,7 +927,7 @@ int start_udp2udp(int args, char* argv[])
         if (cfg.ipv6_addr_my.empty()) {
             std::string resp_msg;
             int         res_code = PocoHttpReq::Get(cfg.ipv6_addr_api, resp_msg);
-            cfg.ipv6_addr_my     = NormalizeIPv6(TrimString(resp_msg));
+            cfg.ipv6_addr_my     = NormalizeIPv6(Poco::trim(resp_msg));
             if (res_code != 200 || !PocoIpUtils::isPublicIPv6(cfg.ipv6_addr_my)) {
                 std::cerr << "Failed to obtain a public IPv6 address from ipv6_addr_api (status " << res_code
                           << "). Set ipv6_addr_my manually." << std::endl;
@@ -911,11 +986,11 @@ int start_udp2udp(int args, char* argv[])
     const std::string log_path = GetLogPath();
     const auto log_file_lev = DEBUG_LOG_LEVEL;
     log4cplus::Initializer initializer;
-    std::string            input;
 
     if (IS_TEST) {
         std::cout << "IS_TEST (loopback only)\nEnter server or client (client:0,server:1): ";
-        if (!std::getline(std::cin, input) || (input != "0" && input != "1")) {
+        const auto input = ReadUdpInput();
+        if (input != "0" && input != "1") {
             return 1;
         }
         is_producer = input == "1";
@@ -928,7 +1003,7 @@ int start_udp2udp(int args, char* argv[])
     }
     LogHelper::SetLogLevel(&LogHelper::ProxyLogger, log_file_lev);
 
-    const int udp_bind_port = IS_TEST ? (is_producer ? PRODUCER_PORT : CONSUME_PORT) : local_hole_port;
+    const int udp_bind_port = IS_TEST ? (is_producer ? PRODUCER_PORT : CONSUME_PORT) : cfg.local_hole_port;
     const std::string bind_ip = use_ipv6 ? cfg.ipv6_addr_my : (IS_TEST ? "127.0.0.1" : "0.0.0.0");
     Poco::Net::DatagramSocket socket;
     socket.bind(Poco::Net::SocketAddress(bind_ip, udp_bind_port), false);
@@ -946,7 +1021,7 @@ int start_udp2udp(int args, char* argv[])
             while (!stun.isFinished() && std::chrono::steady_clock::now() < deadline) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
-            if (!stun.isFinished() || stun.getNatType() >= UDP_BLOCKED) {
+            if (!stun.hasMapping()) {
                 std::cerr << "STUN attempt " << attempt + 1 << " failed" << std::endl;
                 continue;
             }
@@ -964,8 +1039,8 @@ int start_udp2udp(int args, char* argv[])
     ProxyInfo proxy_info(ProxyNode::ProxyType::UDP_UDP, is_producer, &socket);
     proxy_info.udp_client_idle_ms  = cfg.udp_client_idle_ms;
     proxy_info.local_hole_addr_str = local_hole_addr.toString();
-    proxy_info.reliable_type       = reliable_type;
-    proxy_info.encrypt_type        = encrypt_type;
+    proxy_info.reliable_type       = cfg.reliable_type;
+    proxy_info.encrypt_type        = IS_TEST ? -1 : cfg.encrypt_type;
     if (cfg.custom_agreed_key_gen) {
         proxy_info.cryptor_seed_my   = cfg.cryptor_seed_my;
         proxy_info.cryptor_seed_peer = cfg.cryptor_seed_peer;
@@ -981,114 +1056,13 @@ int start_udp2udp(int args, char* argv[])
         proxy_info.remote_proxy_ip   = cfg.remote_proxy_ip;
         proxy_info.remote_proxy_port = cfg.remote_proxy_port;
     }
-    std::string local_proxy_info_str = ProxyInfo::Encode(proxy_info);
-    // std::cout << "local_proxy_info_str: " << std::endl << local_proxy_info_str << std::endl;
-    std::string local_proxy_info_str_crypt =
-        CryptoUtil::Encrypt(CryptoUtil::GenerateDeterministicHash(pair_key), local_proxy_info_str);
-    // std::cout << "local_proxy_info_str_crypt: " << std::endl << local_proxy_info_str_crypt << std::endl;
-    //  std::string temp111 = CryptoUtil::Decrypt(CryptoUtil::GenerateDeterministicHash(pair_key),
-    //  local_proxy_info_str_crypt);
-    std::string local_proxy_info_str_crypt_hex =
-        CryptoUtil::Bytes2HexString(local_proxy_info_str_crypt.c_str(), local_proxy_info_str_crypt.size());
-    // 使用 std::remove_if 去除所有空格字符
-    local_proxy_info_str_crypt_hex.erase(
-        std::remove_if(local_proxy_info_str_crypt_hex.begin(), local_proxy_info_str_crypt_hex.end(),
-                       [](char c) { return std::isspace(static_cast<unsigned char>(c)); }),
-        local_proxy_info_str_crypt_hex.end());
-    std::cout << "you environment information ciphertext (below the begin and end):" << std::endl;
-    std::cout << "begin" << std::endl;
-    std::cout << local_proxy_info_str_crypt_hex << std::endl;
-    std::cout << "end" << std::endl;
-    // std::string local_proxy_info_str_crypt2 = CryptoUtil::HexString2Bytes(local_proxy_info_str_crypt_hex);
-    // if (local_proxy_info_str_crypt == local_proxy_info_str_crypt2) {
-    //     std::cout << "local_proxy_info_str_crypt == local_proxy_info_str_crypt2" << std::endl;
-    // }
 
     std::string remote_hole_ip;
     int         remote_hole_port = 0;
     if (IS_TEST) {
-        remote_hole_ip   = "127.0.0.1";
+        remote_hole_ip   = TEST_LOOPBACK_IP;
         remote_hole_port = is_producer ? CONSUME_PORT : PRODUCER_PORT;
-    } else {
-        if (pair_key != "not") {
-
-            std::string remote_proxy_info_str_crypt_hex;
-            std::cout << "Enter remote environment information ciphertext: ";
-            if (!std::getline(std::cin, remote_proxy_info_str_crypt_hex) || remote_proxy_info_str_crypt_hex.empty()) {
-                std::cerr << "Missing remote pairing information." << std::endl;
-                return 1;
-            }
-            std::string remote_proxy_info_str_crypt = CryptoUtil::HexString2Bytes(remote_proxy_info_str_crypt_hex);
-            if (remote_proxy_info_str_crypt.size() <= CryptoUtil::AEAD_OVERHEAD) {
-                std::cerr << "Incomplete remote pairing information." << std::endl;
-                return 1;
-            }
-            std::string remote_proxy_info_str =
-                CryptoUtil::Decrypt(CryptoUtil::GenerateDeterministicHash(pair_key), remote_proxy_info_str_crypt);
-            if (remote_proxy_info_str.empty()) {
-                std::cerr << "Cannot read pairing information. Check pair_key and the copied text." << std::endl;
-                return 1;
-            }
-            ProxyInfo   remote_proxy_info = ProxyInfo::Decode(remote_proxy_info_str);
-            std::string pair_info         = proxy_info.IsPair(remote_proxy_info);
-            if (!pair_info.empty()) {
-                std::cerr << pair_info << "pair fail" << std::endl;
-                std::cerr << "proxy_info:" << std::endl;
-                std::cerr << proxy_info.ToString() << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "remote_proxy_info:" << std::endl;
-                std::cerr << remote_proxy_info.ToString() << std::endl;
-                LOG_ERROR(pair_info << "pair fail"
-                                    << ", proxy_info:" << proxy_info.ToString()
-                                    << ", remote_proxy_info:" << remote_proxy_info.ToString());
-                return 1;
-            }
-            if (!PocoIpUtils::parseIpPort(remote_proxy_info.local_hole_addr_str, remote_hole_ip, remote_hole_port)) {
-                std::cerr << "parse ip port fail!" << std::endl;
-                std::cerr << "proxy_info:" << std::endl;
-                std::cerr << proxy_info.ToString() << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "remote_proxy_info:" << std::endl;
-                std::cerr << remote_proxy_info.ToString() << std::endl;
-                LOG_ERROR("parse ip port fail"
-                          << ", proxy_info:" << proxy_info.ToString()
-                          << ", remote_proxy_info:" << remote_proxy_info.ToString());
-                return 1;
-            }
-            if (use_ipv6 && !PocoIpUtils::isIpv6Addr(remote_hole_ip)) {
-                std::cerr << "ip port is not ipv6" << std::endl;
-                std::cerr << "proxy_info:" << std::endl;
-                std::cerr << proxy_info.ToString() << std::endl;
-                std::cerr << std::endl;
-                std::cerr << "remote_proxy_info:" << std::endl;
-                std::cerr << remote_proxy_info.ToString() << std::endl;
-                LOG_ERROR("ip port is not ipv6"
-                          << ", proxy_info:" << proxy_info.ToString()
-                          << ", remote_proxy_info:" << remote_proxy_info.ToString());
-                return 1;
-            }
-        } else {
-            std::cout << "Enter remote hole_addr:";
-            std::getline(std::cin, input);
-            if (!PocoIpUtils::parseIpPort(input, remote_hole_ip, remote_hole_port)) {
-                std::cerr << "parse ip port fail!" << std::endl;
-                LOG_INFO("parse ip port fail!");
-                return 1;
-            }
-            if (use_ipv6 && !PocoIpUtils::isIpv6Addr(remote_hole_ip)) {
-                std::cerr << "ip port is not ipv6" << std::endl;
-                LOG_INFO("ip port is not ipv6");
-                return 1;
-            }
-        }
-    }
-
-    if (!use_ipv6 && !PocoIpUtils::isIpv4Addr(remote_hole_ip)) {
-        std::cerr << "An IPv4 peer address is required." << std::endl;
-        return 1;
-    }
-    if (remote_hole_port <= 0 || remote_hole_port > 65535) {
-        std::cerr << "A remote UDP port between 1 and 65535 is required." << std::endl;
+    } else if (!ReadUdpPeer(cfg, proxy_info, remote_hole_ip, remote_hole_port)) {
         return 1;
     }
 

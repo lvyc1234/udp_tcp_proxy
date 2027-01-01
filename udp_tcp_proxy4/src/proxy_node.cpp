@@ -27,8 +27,8 @@ struct ProxyNode::UdpChannel
 
     UdpChannel(ProxyNode* node, WorkerManager* owner) :
       manager(owner),
-      tunnel(new uv_udp_t{}, node->m_remote_hole_addr),
-      local(new uv_udp_t{}, node->m_proxy_node_addr),
+      tunnel(node->m_remote_hole_addr),
+      local(node->m_proxy_node_addr),
       session(node, node->m_proxy_manager->GenerateSessionUid(), &local, &tunnel)
     {}
 };
@@ -82,9 +82,7 @@ int32_t ProxyNode::Init(ProxyInfo* proxy_info)
         udp_hole_socket = nullptr;
 
         // libuv 接管
-        uv_udp_t* uv_udp_handle = new uv_udp_t{};
-        m_hole_worker           = new UdpWorker(uv_udp_handle, m_remote_hole_addr);
-        uv_udp_handle           = nullptr;
+        m_hole_worker = new UdpWorker(m_remote_hole_addr);
     } else {
         poco_assert(false);
     }
@@ -272,23 +270,13 @@ int32_t ProxyNode::InitAsConsumer(ProxyInfo* proxy_info)
         m_listen_worker->Init(m_proxy_manager->GetNextWorkerManager(), nullptr);
         m_listen_worker->UpdateReadEvent(true);
     } else if (m_proxy_uid.substr(0, 3) == "UDP") {
-        // TODO: later add udp worker
-        uv_udp_t* udp_handle = new uv_udp_t{};
-        LOG_INFO("ProxyNode::InitAsConsumer new uv_udp_t udp_handle:" << udp_handle);
-        Poco::Net::SocketAddress temp_addr;
         Poco::Net::SocketAddress listener_addr(proxy_info->proxy_local_ip, proxy_info->proxy_local_port);
-        UdpWorker*               udp_worker = new UdpWorker(udp_handle, temp_addr);
-        m_listen_worker                     = udp_worker;
-        udp_worker->SetListenAddress(listener_addr);
+        auto* udp_worker = new UdpWorker(listener_addr);
+        m_listen_worker = udp_worker;
         udp_worker->SetIsFormalWorker(this);
         udp_worker->SetIsFront(false);
         udp_worker->Init(m_proxy_manager->GetNextWorkerManager(), nullptr);
         udp_worker->UpdateReadEvent(true);
-        LOG_INFO("ProxyNode::InitAsConsumer new UdpWorker as back worker"
-                 << ", udp_handle:" << udp_handle << ", udp_worker:" << udp_worker);
-        udp_worker = nullptr;
-        udp_handle = nullptr;
-        // poco_assert(false);
     } else {
         poco_assert(false);
     }
@@ -767,10 +755,10 @@ std::string ProxyInfo::IsPair(const ProxyInfo& remote_proxy_info) const
     if (remote_proxy_info.reliable_type != reliable_type) {
         info += "reliable_type not match; ";
     }
-    if (remote_proxy_info.cryptor_seed_my != cryptor_seed_peer) {
+    if (encrypt_type == 0 && remote_proxy_info.cryptor_seed_my != cryptor_seed_peer) {
         info += "cryptor_seed_my not match; ";
     }
-    if (remote_proxy_info.cryptor_seed_peer != cryptor_seed_my) {
+    if (encrypt_type == 0 && remote_proxy_info.cryptor_seed_peer != cryptor_seed_my) {
         info += "cryptor_seed_peer not match; ";
     }
     if (remote_proxy_info.listen_ipv4 != listen_ipv4) {
@@ -809,101 +797,63 @@ std::string ProxyInfo::Encode(const ProxyInfo& _proxy_info)
     return oss.str();
 }
 
-ProxyInfo ProxyInfo::Decode(const std::string& _proxy_info_str)
+ProxyInfo ProxyInfo::Decode(const std::string& encoded)
 {
-    // 创建一个 JSON 解析器
-    Poco::JSON::Parser parser;
-    Poco::Dynamic::Var result;
+    const ProxyInfo invalid(ProxyNode::PROXYTYPE_COUNT, false, nullptr);
     try {
-        // 尝试解析 JSON 字符串
-        result = parser.parse(_proxy_info_str);
-    } catch (...) {
-        return ProxyInfo(ProxyNode::ProxyType::PROXYTYPE_COUNT, 0, nullptr);
+        Poco::JSON::Parser parser;
+        auto json = parser.parse(encoded).extract<Poco::JSON::Object::Ptr>();
+        if (!json || !json->get("is_producer").isBoolean()) {
+            return invalid;
+        }
+        for (const auto* key : {"proxy_type", "proxy_local_port", "remote_proxy_port", "encrypt_type", "reliable_type"}) {
+            if (!json->get(key).isInteger() || json->get(key).isBoolean()) {
+                return invalid;
+            }
+        }
+        for (const auto* key : {"local_hole_addr_str", "proxy_local_ip", "remote_proxy_ip"}) {
+            if (!json->get(key).isString() || json->getValue<std::string>(key).empty()) {
+                return invalid;
+            }
+        }
+        for (const auto* key : {"remote_hole_addr_str", "cryptor_seed_my", "cryptor_seed_peer"}) {
+            if (json->has(key) && !json->get(key).isString()) {
+                return invalid;
+            }
+        }
+        for (const auto* key : {"listen_ipv4", "listen_ipv6"}) {
+            if (json->has(key) && !json->get(key).isBoolean()) {
+                return invalid;
+            }
+        }
+
+        const int type = json->getValue<int>("proxy_type");
+        const int local_port = json->getValue<int>("proxy_local_port");
+        const int remote_port = json->getValue<int>("remote_proxy_port");
+        if (type < 0 || type >= ProxyNode::PROXYTYPE_COUNT ||
+            local_port < 1 || local_port > 65535 || remote_port < 1 || remote_port > 65535) {
+            return invalid;
+        }
+
+        ProxyInfo info(static_cast<ProxyNode::ProxyType>(type), json->getValue<bool>("is_producer"), nullptr);
+        info.local_hole_addr_str  = json->getValue<std::string>("local_hole_addr_str");
+        info.remote_hole_addr_str = json->optValue<std::string>("remote_hole_addr_str", "");
+        info.proxy_local_ip       = json->getValue<std::string>("proxy_local_ip");
+        info.proxy_local_port     = static_cast<uint16_t>(local_port);
+        info.remote_proxy_ip      = json->getValue<std::string>("remote_proxy_ip");
+        info.remote_proxy_port    = static_cast<uint16_t>(remote_port);
+        info.encrypt_type         = json->getValue<int>("encrypt_type");
+        info.reliable_type        = json->getValue<int>("reliable_type");
+        info.cryptor_seed_my      = json->optValue<std::string>("cryptor_seed_my", "");
+        info.cryptor_seed_peer    = json->optValue<std::string>("cryptor_seed_peer", "");
+        info.listen_ipv4          = json->optValue<bool>("listen_ipv4", true);
+        info.listen_ipv6          = json->optValue<bool>("listen_ipv6", true);
+        if (info.encrypt_type == 0 && info.proxy_type == ProxyNode::UDP_UDP &&
+            (info.cryptor_seed_my.empty() || info.cryptor_seed_peer.empty())) {
+            return invalid;
+        }
+        return info;
+    } catch (const Poco::Exception&) {
+        return invalid;
     }
-
-    Poco::JSON::Object::Ptr json_obj = result.extract<Poco::JSON::Object::Ptr>();
-
-    // 定义 ProxyInfo 中的各个字段，并为每个字段提供安全检查
-    int                proxy_type  = 0;
-    Poco::Net::Socket* hole_socket = nullptr;
-    std::string        local_hole_addr_str, remote_hole_addr_str;
-    std::string        proxy_local_ip, remote_proxy_ip;
-    uint16_t           proxy_local_port = 0, remote_proxy_port = 0;
-    int32_t            encrypt_type = -1, reliable_type = 0;
-    std::string        cryptor_seed_my, cryptor_seed_peer;
-    bool               is_producer = false, listen_ipv4 = true, listen_ipv6 = true;
-
-    // 安全检查每个字段是否存在，并进行适当的类型转换
-    if (json_obj->has("proxy_type")) {
-        proxy_type = json_obj->getValue<int>("proxy_type");
-    }
-
-    if (json_obj->has("local_hole_addr_str")) {
-        local_hole_addr_str = json_obj->getValue<std::string>("local_hole_addr_str");
-    }
-
-    if (json_obj->has("remote_hole_addr_str")) {
-        remote_hole_addr_str = json_obj->getValue<std::string>("remote_hole_addr_str");
-    }
-
-    if (json_obj->has("proxy_local_ip")) {
-        proxy_local_ip = json_obj->getValue<std::string>("proxy_local_ip");
-    }
-
-    if (json_obj->has("proxy_local_port")) {
-        proxy_local_port = json_obj->getValue<int>("proxy_local_port");
-    }
-
-    if (json_obj->has("remote_proxy_ip")) {
-        remote_proxy_ip = json_obj->getValue<std::string>("remote_proxy_ip");
-    }
-
-    if (json_obj->has("remote_proxy_port")) {
-        remote_proxy_port = json_obj->getValue<int>("remote_proxy_port");
-    }
-
-    if (json_obj->has("encrypt_type")) {
-        encrypt_type = json_obj->getValue<int>("encrypt_type");
-    }
-
-    if (json_obj->has("reliable_type")) {
-        reliable_type = json_obj->getValue<int>("reliable_type");
-    }
-
-    if (json_obj->has("cryptor_seed_my")) {
-        cryptor_seed_my = json_obj->getValue<std::string>("cryptor_seed_my");
-    }
-
-    if (json_obj->has("cryptor_seed_peer")) {
-        cryptor_seed_peer = json_obj->getValue<std::string>("cryptor_seed_peer");
-    }
-
-    if (json_obj->has("is_producer")) {
-        is_producer = json_obj->getValue<bool>("is_producer");
-    }
-
-    if (json_obj->has("listen_ipv4")) {
-        listen_ipv4 = json_obj->getValue<bool>("listen_ipv4");
-    }
-
-    if (json_obj->has("listen_ipv6")) {
-        listen_ipv6 = json_obj->getValue<bool>("listen_ipv6");
-    }
-
-    // 创建 ProxyInfo 对象并初始化
-    ProxyInfo proxy_info(static_cast<ProxyNode::ProxyType>(proxy_type), is_producer, hole_socket);
-    proxy_info.local_hole_addr_str  = local_hole_addr_str;
-    proxy_info.remote_hole_addr_str = remote_hole_addr_str;
-    proxy_info.proxy_local_ip       = proxy_local_ip;
-    proxy_info.proxy_local_port     = proxy_local_port;
-    proxy_info.remote_proxy_ip      = remote_proxy_ip;
-    proxy_info.remote_proxy_port    = remote_proxy_port;
-    proxy_info.encrypt_type         = encrypt_type;
-    proxy_info.reliable_type        = reliable_type;
-    proxy_info.cryptor_seed_my      = cryptor_seed_my;
-    proxy_info.cryptor_seed_peer    = cryptor_seed_peer;
-    proxy_info.listen_ipv4          = listen_ipv4;
-    proxy_info.listen_ipv6          = listen_ipv6;
-
-    return proxy_info;
 }

@@ -34,6 +34,8 @@ public:
 
 	// ms
 	void setBlockingTime(int32_t blocking_time);
+	void setPeriodicTimeout(int32_t interval_ms);
+	/// Keeps the retry clock running even if the socket stays readable.
 
 	void start();
 	void stop();
@@ -62,6 +64,7 @@ private:
 	PocoUdpServerRecvCallback m_recv_callback = nullptr;
 	// ms
 	int32_t m_blockingTime = 0;
+	bool m_periodicTimeout = false;
 	static constexpr int32_t m_buffer_size = 65535;
 	std::unique_ptr<char[]> m_buffer = std::make_unique<char[]>(m_buffer_size);
 };
