@@ -124,7 +124,7 @@ class _DesktopEditor extends StatelessWidget {
     final gap = compact ? 12.0 : 16.0;
     final padding = EdgeInsets.symmetric(
       horizontal: compact ? 16 : 23,
-      vertical: compact ? 13 : 19,
+      vertical: compact ? 13 : 15,
     );
     final ip = _Input(draft, _Field.ip, server ? '本机服务地址' : '本机监听地址');
     final port = _Input(draft, _Field.port, server ? '服务端口' : '本机端口');
@@ -152,24 +152,28 @@ class _DesktopEditor extends StatelessWidget {
         children: [local, net, security],
       );
     }
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(child: local),
-          const SizedBox(width: 18),
-          Expanded(
-            child: Column(
+    // Lay out both columns before equalizing their heights. A dry intrinsic
+    // measurement can miss a pixel after text fields round to device pixels.
+    return Table(
+      columnWidths: const {1: FixedColumnWidth(18)},
+      defaultVerticalAlignment: TableCellVerticalAlignment.intrinsicHeight,
+      children: [
+        TableRow(
+          children: [
+            local,
+            const SizedBox.shrink(),
+            Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: gap,
               children: [
                 net,
-                Expanded(child: security),
+                Flexible(child: security),
               ],
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
+      ],
     );
   }
 }

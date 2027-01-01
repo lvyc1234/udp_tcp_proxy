@@ -34,4 +34,4 @@ cryptor_seed_my=example-consumer-seed
 cryptor_seed_peer=example-producer-seed
 
 # IPv4 启动时会访问以下 STUN 服务，请按需替换为可用的服务器地址。
-stun_addr=49.12.125.53:3478
+stun_addr=stun.cloudflare.com:3478

@@ -188,7 +188,7 @@ class SetupPageState extends State<SetupPage> {
           builder: (context, size) {
             final wider =
                 desktop && size.maxWidth >= 720 && MediaQuery.textScalerOf(context).scale(14) <= 17;
-            final short = size.maxHeight < 750;
+            final short = size.maxHeight < (desktop ? 830 : 750);
             final padding = desktop && size.maxWidth >= 850
                 ? 32.0
                 : size.maxWidth < 360
@@ -217,7 +217,7 @@ class SetupPageState extends State<SetupPage> {
                         network,
                         refreshing ? null : _refresh,
                         dual: wider,
-                        compact: short || panelWidth < 410,
+                        compact: size.maxHeight < 740 || panelWidth < 410,
                         stack: panelWidth < 380,
                       )
                     : _MobileEditor(_draft, network, _sheet, short: short);

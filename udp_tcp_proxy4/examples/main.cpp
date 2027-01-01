@@ -290,7 +290,6 @@ int start_tcp2kcp2udp(int args, char* argv[])
     int         encrypt_type    = IS_TEST ? 0 : cfg.encrypt_type;
 
     std::string stun_addr_str = IS_TEST ? "111.206.174.3:3478" : cfg.stun_addr;
-    // std::string stun_addr   = IS_TEST ? "49.12.125.53:3478" : cfg.stun_addr;
     // std::string stun_addr   = IS_TEST ? "195.208.107.1383:3478" : cfg.stun_addr;
     // std::string stun_addr   = IS_TEST ? "195.208.107.138:3478" : cfg.stun_addr;
 

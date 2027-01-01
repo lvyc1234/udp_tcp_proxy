@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/foundation.dart' show LicenseEntryWithLineBreaks, LicenseRegistry;
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -19,6 +21,11 @@ import 'window_chrome.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(const [
+      'Proxy UI SC (Noto Sans SC subset)',
+    ], await rootBundle.loadString('assets/fonts/OFL.txt'));
+  });
   runApp(const ProxyApp());
 }
 
@@ -51,7 +58,8 @@ ThemeData proxyTheme(Brightness light) {
     colorScheme: colors,
     brightness: light,
     scaffoldBackgroundColor: Color(dark ? 0xff10192e : 0xfff3f6fd),
-    fontFamily: Platform.isWindows ? 'Microsoft YaHei UI' : null,
+    fontFamily: Platform.isWindows || Platform.isLinux ? 'Proxy UI SC' : null,
+    fontFamilyFallback: Platform.isWindows ? const ['Microsoft YaHei UI', 'Segoe UI'] : null,
     dividerColor: dark ? const Color(0xff2d3954) : const Color(0xffe8edf8),
   );
   return theme.copyWith(
@@ -539,6 +547,12 @@ class _WorkspaceState extends State<Workspace> {
           onDiagnose: () => diagnose(draft!),
           network: net,
           onRetry: () => pair(draft!),
+          onUseDefaultStun: () {
+            if (lock || draft == null || draft!.v6 || draft!.lan) return;
+            final retry = draft!.copy()..stun = defaultStun;
+            unsaved = true;
+            unawaited(pair(retry));
+          },
           onUseLan: () {
             if (lock || draft == null || draft!.v6) return;
             final local = draft!.copy()..lan = true;

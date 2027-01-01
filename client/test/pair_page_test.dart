@@ -23,6 +23,8 @@ void main() {
     WidgetTester tester, {
     bool manual = false,
     bool lan = false,
+    String stun = defaultStun,
+    VoidCallback? onUseDefaultStun,
     double rail = 0,
     NetworkSnapshot network = const NetworkSnapshot(),
     VoidCallback? useLan,
@@ -38,6 +40,7 @@ void main() {
     VoidCallback? diagnose,
   }) async {
     final profile = Profile()
+      ..stun = stun
       ..server = false
       ..lan = lan
       ..manual = manual
@@ -47,6 +50,7 @@ void main() {
       profile: profile,
       network: network,
       onUseLan: useLan,
+      onUseDefaultStun: onUseDefaultStun,
       session: session ?? SessionView(state: 'pair', localHole: hole, code: manual ? hole : code),
       onBack: back ?? () {},
       onCancel: cancel ?? () {},
@@ -247,6 +251,27 @@ void main() {
     );
     expect(tester.getTopLeft(find.text('设备配对')).dy, top);
     expect(find.text('使用局域网直连'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Use a new STUN service only after explicit confirmation', (tester) async {
+    resize(tester, const Size(1216, 734));
+    var requests = 0;
+    const error = SessionView(state: 'error', error: 'STUN 探测三次均未取得有效映射。');
+    await showPage(
+      tester,
+      rail: 240,
+      session: error,
+      stun: 'old.example:3478',
+      onUseDefaultStun: () => requests++,
+      useLan: () {},
+    );
+    expect(find.text('old.example:3478'), findsOneWidget);
+    expect(requests, 0);
+    await tap(tester, '改用 $defaultStun 重试');
+    expect(requests, 1);
+    await showPage(tester, rail: 240, session: error, onUseDefaultStun: () => requests++);
+    expect(find.text('改用 $defaultStun 重试'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

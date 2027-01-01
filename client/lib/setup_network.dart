@@ -118,14 +118,33 @@ class _Network extends StatelessWidget {
     );
   }
 
-  Widget _mode(BuildContext context) {
+  Widget _mode() {
     final p = draft.value;
-    final wide = sheet || stack || MediaQuery.textScalerOf(context).scale(14) > 18;
-    final choice = _Choice('公网打洞', '局域网直连', p.lan, (lan) {
+    return _Choice('公网打洞', '局域网直连', p.lan, (lan) {
       if (lan) draft.focus[_Field.stun]?.unfocus();
       draft.change(() => p.lan = lan);
-    }, wide: wide);
-    return wide ? choice : _Label('网络模式', action: choice);
+    }, wide: sheet || stack);
+  }
+
+  Widget _desktopHeading() {
+    if (draft.value.v6 || stack) {
+      return _Heading('网络设置', icon: Icons.language_rounded, trailing: _Protocol(draft));
+    }
+    return Row(
+      children: [
+        const SizedBox(width: 104, child: _Heading('网络设置', icon: Icons.language_rounded)),
+        Expanded(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [_Protocol(draft), const SizedBox(width: 10), _mode()],
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget? _addressDetails() {
@@ -136,6 +155,7 @@ class _Network extends StatelessWidget {
         draft,
         _Field.stun,
         'STUN 服务器',
+        fontSize: sheet ? null : 13,
         hint: '主机名:端口',
         help: sheet ? '用于探测 IPv4 映射地址。' : '',
       );
@@ -164,6 +184,7 @@ class _Network extends StatelessWidget {
     final p = draft.value;
     final nic = _adapters(context);
     final details = _addressDetails();
+    final expandStun = !sheet && !p.v6 && !p.lan;
     final portLabel = !p.v6 && p.lan ? '直连端口' : '打洞端口';
     final hole = _Input(
       draft,
@@ -182,12 +203,18 @@ class _Network extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!sheet) ...[
-          _Heading('网络设置', icon: Icons.language_rounded, trailing: _Protocol(draft)),
-          SizedBox(height: p.v6 ? 12 : 7),
-        ],
-        if (!p.v6) ...[_mode(context), SizedBox(height: sheet ? 13 : 8)],
-        if (details == null) nic else _Split(nic, details, stack: sheet || stack),
+        if (!sheet) ...[_desktopHeading(), const SizedBox(height: 10)],
+        if (!p.v6 && (sheet || stack)) ...[_mode(), SizedBox(height: sheet ? 13 : 8)],
+        if (details == null)
+          nic
+        else
+          _Split(
+            nic,
+            details,
+            stack: sheet || stack,
+            firstFlex: expandStun ? 43 : 1,
+            secondFlex: expandStun ? 57 : 1,
+          ),
         const SizedBox(height: 13),
         if (p.server)
           hole

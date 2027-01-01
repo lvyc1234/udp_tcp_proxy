@@ -29,4 +29,4 @@ cryptor_seed_my=example-consumer-seed
 cryptor_seed_peer=example-producer-seed
 
 # nat探测服务器地址
-stun_addr=49.12.125.53:3478
+stun_addr=stun.cloudflare.com:3478

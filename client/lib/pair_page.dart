@@ -16,6 +16,7 @@ class PairPage extends StatefulWidget {
     required this.session,
     this.network = const NetworkSnapshot(),
     this.onUseLan,
+    this.onUseDefaultStun,
     required this.onBack,
     required this.onCancel,
     required this.onDiagnose,
@@ -29,7 +30,7 @@ class PairPage extends StatefulWidget {
   final Profile profile;
   final SessionView session;
   final NetworkSnapshot network;
-  final VoidCallback? onUseLan;
+  final VoidCallback? onUseLan, onUseDefaultStun;
   final VoidCallback onBack, onCancel, onDiagnose, onRetry, onConnect, onReset;
   final ValueChanged<String> onPair;
   final Future<String?> Function()? onScan;
@@ -782,6 +783,14 @@ class _PairPageState extends State<PairPage> {
         if (failed) ...[
           const SizedBox(height: 20),
           _actions(),
+          if (stunFailed && profile.stun != defaultStun && widget.onUseDefaultStun != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: TextButton(
+                onPressed: widget.onUseDefaultStun,
+                child: const Text('改用 $defaultStun 重试', textAlign: TextAlign.center),
+              ),
+            ),
           if (stunFailed && widget.onUseLan != null) ...[
             Divider(height: 36, color: _line),
             Text('如果两台设备在同一局域网内且可以互访，双方都可跳过 STUN 探测。', style: muted),

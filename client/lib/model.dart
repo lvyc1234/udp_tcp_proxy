@@ -1,6 +1,7 @@
 import 'dart:io';
 
 const appName = 'udp tcp proxy';
+const defaultStun = 'stun.cloudflare.com:3478';
 String addressOf(String ip, int port) => ip.contains(':') ? '[$ip]:$port' : '$ip:$port';
 String _strip(String v) => v.startsWith('[') && v.endsWith(']') ? v.substring(1, v.length - 1) : v;
 bool _ip(String v, InternetAddressType type) => InternetAddress.tryParse(v)?.type == type;
@@ -79,7 +80,7 @@ class Profile {
     this.ipv4 = '',
     this.ipv6 = '',
     this.v6Mode = 'nic',
-    this.stun = '49.12.125.53:3478',
+    this.stun = defaultStun,
     this.api = '',
     this.pass = '',
     this.mine = '',
@@ -248,7 +249,7 @@ class Profile {
       manual: manual,
       hole: integer('local_hole_port', 0),
       idle: integer('udp_client_idle_ms', 60000),
-      stun: c['stun_addr'] ?? (lan ? Profile().stun : ''),
+      stun: c['stun_addr'] ?? (lan ? defaultStun : ''),
       ipv4: v4 == '0.0.0.0' ? '' : v4,
       ipv6: v6,
       api: c['ipv6_addr_api'] ?? '',

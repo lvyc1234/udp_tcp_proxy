@@ -4,6 +4,8 @@
 
 ## Flutter 客户端
 
+桌面界面的 `client/assets/fonts/ProxyUISc.ttf` 是 [Noto Sans SC](https://github.com/google/fonts/tree/main/ofl/notosanssc) 的字形子集，已重命名为 Proxy UI SC。字体版权归 Adobe 等原作者所有，保留 [SIL Open Font License 1.1](client/assets/fonts/OFL.txt)。本项目的代码许可不适用于该字体。
+
 `client/pubspec.lock` 记录了 Flutter 客户端依赖的包和版本。Flutter 构建时汇总所用引擎、字体和 Dart 包的许可。桌面版本随附 `data/flutter_assets/NOTICES.Z`。在客户端的「设置 → 关于 udp tcp proxy」中可查看许可。下列原生组件也用于 Flutter 客户端所调用的 C++ 代理。
 
 ## 直接包含的代码

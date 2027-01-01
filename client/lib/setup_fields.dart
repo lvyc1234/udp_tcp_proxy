@@ -199,11 +199,13 @@ class _Input extends StatefulWidget {
     this.hint = '',
     this.inline = false,
     this.help = '',
+    this.fontSize,
   });
   final _Draft draft;
   final _Field field;
   final String label, note, hint, help;
   final bool inline;
+  final double? fontSize;
   @override
   State<_Input> createState() => _InputState();
 }
@@ -256,7 +258,11 @@ class _InputState extends State<_Input> {
             ? TextInputType.visiblePassword
             : TextInputType.text,
         inputFormatters: [if (f == _Field.name) LengthLimitingTextInputFormatter(28)],
-        style: TextStyle(fontSize: inline ? 16 : 14.5, color: _ink(context), height: 1.3),
+        style: TextStyle(
+          fontSize: widget.fontSize ?? (inline ? 16 : 14.5),
+          color: _ink(context),
+          height: 1.3,
+        ),
         decoration: _inputDecoration(
           context,
           widget.hint,
@@ -307,9 +313,16 @@ class _InputState extends State<_Input> {
 }
 
 class _Split extends StatelessWidget {
-  const _Split(this.first, this.second, {this.stack = false});
+  const _Split(
+    this.first,
+    this.second, {
+    this.stack = false,
+    this.firstFlex = 1,
+    this.secondFlex = 1,
+  });
   final Widget first, second;
   final bool stack;
+  final int firstFlex, secondFlex;
   @override
   Widget build(BuildContext context) => stack
       ? Column(
@@ -319,9 +332,9 @@ class _Split extends StatelessWidget {
       : Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: first),
+            Expanded(flex: firstFlex, child: first),
             const SizedBox(width: 12),
-            Expanded(child: second),
+            Expanded(flex: secondFlex, child: second),
           ],
         );
 }

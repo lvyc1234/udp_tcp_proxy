@@ -62,7 +62,13 @@ build_abi() (
     cp "$cache/log/src/liblog4cplusS.a" "$out/"
     cp "$cache/log/include/log4cplus/config/defines.hxx" "$out/include/log4cplus/config/"
 
+    # Only Foundation, JSON and Net are linked. Do not probe for host
+    # databases or server modules when configuring the Android sysroot.
     cmake -S "$cache/poco-1.14.2-all" -B "$cache/poco" "${args[@]}" \
+        -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DCMAKE_DISABLE_FIND_PACKAGE_APR=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_APRUTIL=ON -DCMAKE_DISABLE_FIND_PACKAGE_Apache2=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_MySQL=ON -DCMAKE_DISABLE_FIND_PACKAGE_PostgreSQL=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_ODBC=ON \
         -DENABLE_TESTS=OFF -DENABLE_SAMPLES=OFF -DENABLE_CRYPTO=OFF \
         -DENABLE_NETSSL=OFF -DENABLE_JWT=OFF -DENABLE_ACTIVERECORD=OFF \
         -DENABLE_ACTIVERECORD_COMPILER=OFF -DENABLE_PAGECOMPILER=OFF \
