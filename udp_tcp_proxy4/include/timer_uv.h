@@ -10,7 +10,7 @@ public:
     TimerUv() = default;
     virtual ~TimerUv()
     {
-        LOG_LYC_INFO("~TimerUv() "
+        LOG_INFO("~TimerUv() "
                      << ", m_uv_timer:" << m_uv_timer << ", this:" << this);
     }
     virtual void StartTimerUv(uv_loop_t* loop, int32_t start_interval = 5, int32_t periodic_interval = 5)
@@ -25,7 +25,7 @@ public:
             return;
         }
         m_uv_timer = new uv_timer_t();
-        LOG_LYC_INFO("TimerUv::StartTimerUv "
+        LOG_INFO("TimerUv::StartTimerUv "
                      << ", m_uv_timer:" << m_uv_timer << ", this:" << this << ", m_timer_running:" << m_timer_running
                      << ", loop:" << loop);
         m_uv_loop_timer_uv = loop;
@@ -38,7 +38,7 @@ public:
     };
     virtual void StopTimerUv(uv_loop_t* loop)
     {
-        LOG_LYC_INFO("TimerUv::StopTimerUv() "
+        LOG_INFO("TimerUv::StopTimerUv() "
                      << ", m_uv_timer:" << m_uv_timer << ", m_timer_running:" << m_timer_running << ", loop:" << loop
                      << ", this:" << this);
         if (!m_timer_running) {
@@ -46,7 +46,7 @@ public:
         }
         m_timer_running = false;
         uv_timer_stop(m_uv_timer);
-        LOG_LYC_INFO("lyc_debug ERROR TimerUv::StopTimerUv "
+        LOG_INFO("ERROR TimerUv::StopTimerUv "
                      << ", m_uv_timer:" << m_uv_timer << ", loop:" << loop << ", this:" << this);
         uv_close((uv_handle_t*)m_uv_timer, [](uv_handle_t* handle) { delete ((uv_timer_t*)handle); });
         m_uv_timer         = nullptr;

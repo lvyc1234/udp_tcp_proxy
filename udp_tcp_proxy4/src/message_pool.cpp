@@ -9,7 +9,7 @@ MsgInfo::MsgInfo(void* _owner, int32_t _buff_size) :
   owner(_owner), buffer(new char[_buff_size]), buffer_size(0), max_size(_buff_size)
 {
     Worker* worker = (Worker*)owner;
-    // LOG_LYC_INFO("new MsgInfo "
+    // LOG_INFO("new MsgInfo "
     //              << ", owner:" << owner << ", worker_name:" << worker->GetName() << ",1 this:" << this);
 }
 
@@ -17,14 +17,14 @@ MsgInfo::MsgInfo(void* _owner, char* _buffer, int32_t _buff_size, int32_t _max_s
   owner(_owner), buffer(_buffer), buffer_size(_buff_size), max_size(_max_size)
 {
     Worker* worker = (Worker*)owner;
-    // LOG_LYC_INFO("new MsgInfo "
+    // LOG_INFO("new MsgInfo "
     //              << ", owner:" << owner << ", worker_name:" << worker->GetName() << ",2 this:" << this);
 }
 
 MsgInfo::~MsgInfo()
 {
     Worker* worker = (Worker*)owner;
-    // LOG_LYC_INFO("delete MsgInfo "
+    // LOG_INFO("delete MsgInfo "
     //              << ", owner:" << owner << ", worker_name:" << worker->GetName() << ", this:" << this);
 }
 

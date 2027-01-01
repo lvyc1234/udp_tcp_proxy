@@ -25,8 +25,7 @@
 #define PRODUCER_PORT 50000
 #define CONSUME_PORT 50001
 
-constexpr auto LOCAL_IP  = "192.168.31.2";
-constexpr auto REMOTE_IP = "192.168.31.2";
+constexpr auto TEST_LOOPBACK_IP = "127.0.0.1";
 
 #if defined(_WIN32)
 BOOL WINAPI ConsoleHandler(DWORD signal)
@@ -309,8 +308,6 @@ int start_tcp2kcp2udp(int args, char* argv[])
     // std::string stun_addr   = IS_TEST ? "49.12.125.53:3478" : cfg.stun_addr;
     // std::string stun_addr   = IS_TEST ? "195.208.107.1383:3478" : cfg.stun_addr;
     // std::string stun_addr   = IS_TEST ? "195.208.107.138:3478" : cfg.stun_addr;
-    // std::string stun_addr   = IS_TEST ? "10.8.16.142:3478" : cfg.stun_addr;
-    // std::string stun_addr   = IS_TEST ? "192.168.255.133:3478" : cfg.stun_addr;
 
     // std::cout << Poco::Net::IPAddress::wildcard().toString() << std::endl;
     // return 0;
@@ -450,7 +447,7 @@ int start_tcp2kcp2udp(int args, char* argv[])
         if (use_ipv6) {
             temp_local_ip = "";
         } else {
-            temp_local_ip = LOCAL_IP;
+            temp_local_ip = TEST_LOOPBACK_IP;
         }
         local_hole_addr_str = temp_local_ip + ":" + std::to_string(temp_local_port);
         local_hole_ip       = temp_local_ip;
@@ -564,12 +561,12 @@ int start_tcp2kcp2udp(int args, char* argv[])
         if (is_producer) {
             proxy_info.proxy_local_ip    = "127.0.0.1";
             proxy_info.proxy_local_port  = 8081;
-            proxy_info.remote_proxy_ip   = REMOTE_IP;
+            proxy_info.remote_proxy_ip   = TEST_LOOPBACK_IP;
             proxy_info.remote_proxy_port = 4567;
         } else {
             proxy_info.proxy_local_ip    = "0.0.0.0";
             proxy_info.proxy_local_port  = 4567;
-            proxy_info.remote_proxy_ip   = REMOTE_IP;
+            proxy_info.remote_proxy_ip   = TEST_LOOPBACK_IP;
             proxy_info.remote_proxy_port = 8081;
         }
     } else {
@@ -619,8 +616,8 @@ int start_tcp2kcp2udp(int args, char* argv[])
             temp_local_ip  = "";
             temp_remote_ip = "";
         } else {
-            temp_local_ip  = LOCAL_IP;
-            temp_remote_ip = LOCAL_IP;
+            temp_local_ip  = TEST_LOOPBACK_IP;
+            temp_remote_ip = TEST_LOOPBACK_IP;
         }
         local_hole_addr_str = temp_local_ip + ":" + std::to_string(temp_local_port);
         remote_hole_ip      = temp_remote_ip;

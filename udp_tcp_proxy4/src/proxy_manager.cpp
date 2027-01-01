@@ -33,7 +33,7 @@ ProxyManager::~ProxyManager()
 static void* my_log_ikcp_malloc(size_t size)
 {
     void* ptr = malloc(size);
-    LOG_LYC_INFO("my_log_ikcp_malloc "
+    LOG_INFO("my_log_ikcp_malloc "
                  << ", ptr: " << ptr << ", size: " << size);
     return ptr;
 }
@@ -41,7 +41,7 @@ static void* my_log_ikcp_malloc(size_t size)
 // log free
 static void my_log_ikcp_free(void* ptr)
 {
-    LOG_LYC_INFO("my_log_ikcp_free "
+    LOG_INFO("my_log_ikcp_free "
                  << ", ptr: " << ptr);
     free(ptr);
 }
@@ -194,7 +194,7 @@ void ProxyManager::OnAsync(uv_async_t* handle)
     SwapValidUvAsyncTask(uv_async_event_set);
     for (auto it = uv_async_event_set.begin(); it != uv_async_event_set.end(); ++it) {
         async_event_info = *it;
-        // LOG_LYC_INFO("ProxyManager::OnAsyn type:"
+        // LOG_INFO("ProxyManager::OnAsyn type:"
         //              << async_event_info->type << ", " << GetEventTypeStr(async_event_info->type)
         //              << ", event_info:" << async_event_info << ", worker_manager:" << this << ", worker_name:"
         //              << async_event_info->worker->GetName() << ", worker:" << async_event_info->worker);

@@ -290,9 +290,9 @@ public:
     int64_t m_refuse_front_write_count      = 0;
     int64_t m_refuse_back_read_count        = 0;
     int64_t m_refuse_back_write_count       = 0;
-    int64_t m_lyc_tmep_max_input_from_front = 0;
-    int64_t m_lyc_tmep_max_input_from_back  = 0;
-    int64_t m_lyc_tmep_max_alloc            = 0;
+    int64_t m_max_input_from_front          = 0;
+    int64_t m_max_input_from_back           = 0;
+    int64_t m_max_alloc                     = 0;
 
 private:
     // A、B主机相连的worker记为首部(内部)

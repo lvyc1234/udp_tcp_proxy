@@ -76,7 +76,7 @@ void WorkerManager::OnAsync(uv_async_t* handle)
         }
 
         WorkerManagerTaskEventInfo* worker_manager_task_event_info = async_event_info->worker_manager_task_event_info;
-        // LOG_LYC_INFO("WorkerManager::OnAsyn type:"
+        // LOG_INFO("WorkerManager::OnAsyn type:"
         //              << worker_manager_task_event_info->type << ", " <<
         //              GetEventTypeStr(worker_manager_task_event_info->type)
         //              << ", event_info:" << worker_manager_task_event_info << ", worker_manager:" << this << ",
@@ -211,7 +211,7 @@ void WorkerManager::OnAsync(uv_async_t* handle)
                 ++intersection_size;
             }
         }
-        LOG_LYC_INFO("lyc_debug ERROR WorkerManager::OnAsync need_flush"
+        LOG_INFO("ERROR WorkerManager::OnAsync need_flush"
                      << ", uv_async_event_set.size():" << uv_async_event_set.size()
                      << ", old m_uv_async_event_set.size():" << size
                      << ", now m_uv_async_event_set.size():" << m_uv_async_event_set.size()

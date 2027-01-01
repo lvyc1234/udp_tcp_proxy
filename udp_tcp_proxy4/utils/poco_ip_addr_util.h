@@ -87,7 +87,7 @@ namespace PocoIpUtils
      * @brief 解析IP地址和端口号
      *
      * 支持格式：
-     * - IPv4: "192.168.1.1:8080"
+     * - IPv4: "192.0.2.1:8080"
      * - IPv6: "[::1]:8080" 或 "[2001:db8::1]:8080"
      *
      * @param input 输入字符串
@@ -124,8 +124,8 @@ namespace PocoIpUtils
      * @brief 检查字符串是否为IPv4地址（纯地址）
      *
      * 支持格式：
-     * - 标准IPv4: "192.168.1.1"
-     * - CIDR表示法: "192.168.1.0/24"
+     * - 标准IPv4: "192.0.2.1"
+     * - CIDR表示法: "192.0.2.0/24"
      *
      * @param input 输入字符串
      * @return true 是有效的IPv4地址

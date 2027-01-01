@@ -81,7 +81,7 @@ int32_t KcpSignalWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
         //        std::string msg = std::string((const char*)buffer + offset, first_package_len);
         //        std::string msg_hex =
         //            WorkerManager::ToHexString((const char*)buffer + offset + KCP_HEAD_LEN, first_package_data_len);
-        //        LOG_LYC_INFO("lyc_debug KcpSignalWorker::InputDataFromFront conv:"
+        //        LOG_INFO("KcpSignalWorker::InputDataFromFront conv:"
         //                     << conv << ", first_package_data_len:" << first_package_data_len << ", msg_hex:" <<
         //                     msg_hex
         //                     << ", msg:" << msg);
@@ -125,13 +125,13 @@ int32_t KcpSignalWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
             return ret;
         }
 
-        // LOG_LYC_TRACE("KcpSignalWorker::InputDataFromFront kcp_worker:"
+        // LOG_TRACE("KcpSignalWorker::InputDataFromFront kcp_worker:"
         //               << kcp_worker << ", conv:" << conv << ", recv len:" << len
         //               << ", msg:" << std::string((const char*)buffer + offset, first_package_len));
         if (kcp_worker->CanWrite(this)) {
             kcp_worker->InputDataFromFront(buffer + offset, first_package_len);
             AddOutputToBackCount(first_package_len);
-            // LOG_LYC_INFO("KcpSignalWorker::InputDataFromFront "
+            // LOG_INFO("KcpSignalWorker::InputDataFromFront "
             //              << ", m_output_to_back_bytes:" << GetOutputToBackBytes());
         } else {
             LOG_ERROR("KcpSignalWorker::InputDataFromFront kcp_worker can not write!");
@@ -164,7 +164,7 @@ int32_t KcpSignalWorker::BackWillClose(Worker* worker, int8_t close_type)
 {
     KcpWorker* kcp_worker = (KcpWorker*)worker;
     int32_t    err        = 0;
-    LOG_LYC_INFO("lyc_debug ERROR KcpSignalWorker::BackWillClose "
+    LOG_INFO("ERROR KcpSignalWorker::BackWillClose "
                  << ", close_type:" << SessionInfo::GetSessionCloseTypeStr((SessionInfo::SessionCloseType)close_type)
                  << ", kcp_worker:" << kcp_worker << ", conv:" << kcp_worker->GetConv());
     if (close_type == SessionInfo::ACTIVE_CLOSE) {
@@ -227,7 +227,7 @@ int32_t KcpSignalWorker::HandleSignalCmd(const uint8_t* buffer, const int32_t& l
     {
 
         std::string recv_msg = WorkerManager::ToHexString((const char*)buffer, len);
-        LOG_LYC_INFO("KcpSignalWorker::HandleSignalCmd recv_msg:" << recv_msg << ", len:" << len);
+        LOG_INFO("KcpSignalWorker::HandleSignalCmd recv_msg:" << recv_msg << ", len:" << len);
     }
     int32_t ret = 0;
     int32_t err = 0;
@@ -370,7 +370,7 @@ int32_t KcpSignalWorker::SendCloseAck(KcpWorker* kcp_worker)
 
 void KcpSignalWorker::OnTime(uv_timer_t* handle, int64_t now_time)
 {
-    // LOG_LYC_INFO("KcpSignalSession::OnTime now_time:" << now_time);
+    // LOG_INFO("KcpSignalSession::OnTime now_time:" << now_time);
     Worker::OnTime(handle, now_time);
     if (m_kcp && now_time - m_next_recv_time >= m_kcp->interval) {
         AddReadTask();
@@ -395,7 +395,7 @@ void KcpSignalWorker::OnTime(uv_timer_t* handle, int64_t now_time)
     }
     int64_t diff_send_time = now_time - m_last_kcp_send_msg_time;
     if (diff_recv_time > 1000 * 30 && diff_send_time > 1000 * 10) {
-        LOG_LYC_INFO("lyc_debug ERROR KcpSignalWorker::OnTime SendHeartbeat "
+        LOG_INFO("ERROR KcpSignalWorker::OnTime SendHeartbeat "
                      << ", diff_recv_time:" << diff_recv_time << ", diff_send_time:" << diff_send_time
                      << ", this:" << this);
         SendHeartbeat();
@@ -507,7 +507,7 @@ int32_t KcpSignalWorker::RemoveKcpWorker(uint32_t conv, bool need_add_wait)
     }
     KcpWorker* kcp_worker = it_conv_kcp->second;
     m_covn_kcp_workers.erase(conv);
-    LOG_LYC_INFO("lyc_debug ERROR  KcpSignalWorker::RemoveKcpWorker m_covn_kcp_workers erase "
+    LOG_INFO("ERROR  KcpSignalWorker::RemoveKcpWorker m_covn_kcp_workers erase "
                  << ", kcp_worker:" << kcp_worker << ", conv:" << conv);
 
     if (need_add_wait) {
@@ -532,7 +532,7 @@ int32_t KcpSignalWorker::RemoveKcpWorker(uint32_t conv, bool need_add_wait)
             m_wait_close_time_kcp_workers.erase(now);
             poco_assert(false);
         }
-        LOG_LYC_INFO("lyc_debug ERROR KcpSignalWorker::RemoveKcpWorker m_wait_close_kcp_worker_time emplace "
+        LOG_INFO("ERROR KcpSignalWorker::RemoveKcpWorker m_wait_close_kcp_worker_time emplace "
                      << ", conv:" << conv << ", ts:" << now);
     }
     kcp_worker = nullptr;
@@ -543,7 +543,7 @@ int32_t KcpSignalWorker::HandleSignalHeartbeat(KcpSignalCmd& cmd)
 {
     int64_t now_time         = GetCurrentMs();
     m_last_kcp_recv_msg_time = now_time;
-    LOG_LYC_INFO("lyc_debug ERROR KcpSignalWorker::HandleSignalHeartbeat"
+    LOG_INFO("ERROR KcpSignalWorker::HandleSignalHeartbeat"
                  << ", now_time:" << now_time << ", m_last_kcp_recv_msg_time:" << m_last_kcp_recv_msg_time);
     return 0;
 }
@@ -714,7 +714,7 @@ int32_t KcpSignalWorker::RemoveWaitCloseKcpWorker(KcpWorker* kcp_worker)
         }
 
         m_wait_close_kcp_worker_time.erase(it);
-        LOG_LYC_INFO("lyc_debug ERROR KcpSignalWorker::RemoveWaitCloseKcpWorker m_wait_close_kcp_worker_time erase "
+        LOG_INFO("ERROR KcpSignalWorker::RemoveWaitCloseKcpWorker m_wait_close_kcp_worker_time erase "
                      << ", conv:" << conv << ", ts:" << ts);
     }
     {

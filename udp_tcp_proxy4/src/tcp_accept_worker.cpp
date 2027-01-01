@@ -83,7 +83,7 @@ int32_t TcpAcceptWorker::OnRead(MsgInfo* msg_info)
         PocoSocketTransfer::CloseClientFd(client_fd, err2);
     } else {
         err = tcp_worker->Init(m_proxy_node->GetNextWorkerManager(), session_info);
-        LOG_LYC_INFO("lyc_debug ERROR TcpAcceptWorker::OnInitUvHandleByFdEvent "
+        LOG_INFO("ERROR TcpAcceptWorker::OnInitUvHandleByFdEvent "
                      << ", listen_fd:" << listen_fd << " tcp_worker->Init "
                      << ", tcp_worker:" << tcp_worker << ", session_info:" << session_info
                      << ", session_uid:" << session_info->GetSessionUid());

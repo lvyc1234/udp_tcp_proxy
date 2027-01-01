@@ -98,7 +98,7 @@ void SessionInfo::ReportWorkerClosed(Worker* worker)
                     continue;
                 }
                 m_wait_release_workers.emplace(worker);
-                LOG_LYC_INFO("lyc_debug ERROR SessionInfo::ReportWorkerClosed m_wait_release_workers emplace  "
+                LOG_INFO("ERROR SessionInfo::ReportWorkerClosed m_wait_release_workers emplace  "
                              << ", worker_name:" << worker->GetName() << ", worker:" << worker);
             }
         }
@@ -199,7 +199,7 @@ void SessionInfo::NotifyWorkerNowClose()
         worker->NotifyClose(NOW_CLOSE);
         // m_closed_workers.emplace(worker, it->second);
     }
-    LOG_LYC_INFO("SessionInfo::NotifyWorkerNowClose session_id:" << m_session_uid << ", finish");
+    LOG_INFO("SessionInfo::NotifyWorkerNowClose session_id:" << m_session_uid << ", finish");
     // m_workers.clear();
     //  for (auto it = m_closed_workers.begin(); it != m_closed_workers.end(); ++it) {
     //      closed_worker = it->first;
@@ -232,7 +232,7 @@ void SessionInfo::ReleaseWorker()
     std::lock_guard<std::mutex> lock(m_wait_release_workers_mutex);
     for (auto it = m_wait_release_workers.begin(); it != m_wait_release_workers.end(); ++it) {
         Worker* worker = *it;
-        LOG_LYC_INFO("lyc_debug ERROR SessionInfo::ReleaseWorker delete "
+        LOG_INFO("ERROR SessionInfo::ReleaseWorker delete "
                      << ", worker_name:" << worker->GetName() << ", worker:" << worker);
         delete worker;
     }

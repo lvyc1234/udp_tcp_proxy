@@ -15,7 +15,7 @@ Worker::Worker(uv_handle_t* uv_handle) : m_uv_handle(uv_handle)
 
         m_worker_manager_async_event_info[i].type                           = UvAsyncEventInfo::WORKER_MANAGER;
         m_worker_manager_async_event_info[i].worker_manager_task_event_info = &m_worker_manager_task_event_info[i];
-        LOG_LYC_INFO(GetName() << " init m_worker_manager_task_event_info "
+        LOG_INFO(GetName() << " init m_worker_manager_task_event_info "
                                << ",[" << std::to_string(i) << "]:" << &m_worker_manager_task_event_info[i]
                                << " init m_worker_manager_async_event_info "
                                << ",[" << std::to_string(i) << "]:" << &m_worker_manager_async_event_info[i]
@@ -25,15 +25,15 @@ Worker::Worker(uv_handle_t* uv_handle) : m_uv_handle(uv_handle)
     m_worker_async_event_info[0].worker_task_event_info = &m_read_task;
     m_worker_async_event_info[1].type                   = UvAsyncEventInfo::WORKER;
     m_worker_async_event_info[1].worker_task_event_info = &m_write_task;
-    LOG_LYC_INFO(GetName() << " init m_read_task:" << &m_read_task << " init m_worker_async_event_info[0]:"
+    LOG_INFO(GetName() << " init m_read_task:" << &m_read_task << " init m_worker_async_event_info[0]:"
                            << &m_worker_async_event_info[0] << ", this:" << this);
-    LOG_LYC_INFO(GetName() << " init m_write_task:" << &m_write_task << " init m_worker_async_event_info[0]:"
+    LOG_INFO(GetName() << " init m_write_task:" << &m_write_task << " init m_worker_async_event_info[0]:"
                            << &m_worker_async_event_info[1] << ", this:" << this);
 }
 
 Worker::~Worker()
 {
-    LOG_LYC_INFO(GetName() << "::~Worker "
+    LOG_INFO(GetName() << "::~Worker "
                            << ", m_output_to_front_package:" << m_output_to_front_package
                            << ", m_output_to_back_package:" << m_output_to_back_package
                            << ", m_recv_from_front_package:" << m_recv_from_front_package
@@ -313,7 +313,7 @@ int32_t Worker::Link(Worker* front, Worker* back)
 
 void Worker::InitReadTask(int32_t type)
 {
-    LOG_LYC_DEBUG("Worker::InitReadTask" << GetName() << " m_read_task:" << &m_read_task);
+    LOG_DEBUG("Worker::InitReadTask" << GetName() << " m_read_task:" << &m_read_task);
     m_read_task.type      = type;
     m_read_task.worker    = this;
     m_read_task.task_func = OnTaskReadEvent;
@@ -322,7 +322,7 @@ void Worker::InitReadTask(int32_t type)
 
 void Worker::InitWriteTask(int32_t type)
 {
-    LOG_LYC_DEBUG("Worker::InitReadTask" << GetName() << " m_write_task:" << &m_write_task);
+    LOG_DEBUG("Worker::InitReadTask" << GetName() << " m_write_task:" << &m_write_task);
     m_write_task.type      = type;
     m_write_task.worker    = this;
     m_write_task.task_func = OnTaskWriteEvent;
@@ -400,7 +400,7 @@ void Worker::NotifyClose(int8_t _close_type)
     int8_t*                     close_type = new int8_t();
     *close_type                            = _close_type;
     event_info.data                        = close_type;
-    LOG_LYC_INFO("lyc_debug ERROR Worker::NotifyClose "
+    LOG_INFO("ERROR Worker::NotifyClose "
                  << ", close_type:" << SessionInfo::GetSessionCloseTypeStr((SessionInfo::SessionCloseType)_close_type)
                  << ", event_type:" << WorkerManager::GetEventTypeStr(event_type) << ", event_info:" << &event_info
                  << ", &event_info.data:" << &event_info.data << ", event_info.data:" << event_info.data
@@ -428,7 +428,7 @@ void Worker::UpdateReadEvent(bool add_read)
     //    if (type == WorkerManager::EventType::REMOVE_READ) {
     //        return;
     //    }
-    //    // LOG_LYC_INFO("Worker::UpdateReadEvent "
+    //    // LOG_INFO("Worker::UpdateReadEvent "
     //    //              << GetName() << ", UpdateReadEvent:" << WorkerManager::GetEventTypeStr(type) << ", this:" <<
     //    //              this);
     //}
@@ -508,10 +508,10 @@ void Worker::OnTaskEvent(WorkerTaskEventInfo* task_event_info)
 void Worker::UvTcpAllocReadBuffer(uv_handle_t* handle, size_t suggested_size, uv_buf_t* buf)
 {
     Worker* worker = reinterpret_cast<Worker*>(handle->data);
-    // if (worker->m_lyc_tmep_max_alloc < suggested_size) {
-    //     worker->m_lyc_tmep_max_alloc = suggested_size;
+    // if (worker->m_max_alloc < suggested_size) {
+    //     worker->m_max_alloc = suggested_size;
     //     LOG_ERROR("Worker::UvTcpAllocReadBuffer "
-    //               << ", m_lyc_tmep_max_alloc:" << suggested_size << ", this:" << worker);
+    //               << ", m_max_alloc:" << suggested_size << ", this:" << worker);
     // }
     if (suggested_size > worker->m_read_msg_pool->GetDefaultBufferSize()) {
         suggested_size = worker->m_read_msg_pool->GetDefaultBufferSize();
@@ -523,10 +523,10 @@ void Worker::UvTcpAllocReadBuffer(uv_handle_t* handle, size_t suggested_size, uv
 void Worker::UvUdpAllocReadBuffer(uv_handle_t* handle, size_t suggested_size, uv_buf_t* buf)
 {
     Worker* worker = reinterpret_cast<Worker*>(handle->data);
-    // if (worker->m_lyc_tmep_max_alloc < suggested_size) {
-    //     worker->m_lyc_tmep_max_alloc = suggested_size;
+    // if (worker->m_max_alloc < suggested_size) {
+    //     worker->m_max_alloc = suggested_size;
     //     LOG_ERROR("Worker::UvUdpAllocReadBuffer "
-    //               << ", m_lyc_tmep_max_alloc:" << suggested_size << ", this:" << worker);
+    //               << ", m_max_alloc:" << suggested_size << ", this:" << worker);
     // }
     if (suggested_size > worker->m_read_msg_pool->GetDefaultBufferSize()) {
         suggested_size = worker->m_read_msg_pool->GetDefaultBufferSize();
@@ -608,7 +608,7 @@ void Worker::UdpWriteFinishEventCb(uv_udp_send_t* req, int status)
 void Worker::UvHandleCloseEventCb(uv_handle_t* handle)
 {
     Worker* worker = reinterpret_cast<Worker*>(handle->data);
-    LOG_LYC_INFO("lyc_debug ERROR Worker::UvHandleCloseEventCb "
+    LOG_INFO("ERROR Worker::UvHandleCloseEventCb "
                  << ", loop:" << handle->loop << ", handle:" << handle << ", worker_name:" << worker->GetName()
                  << ", worker:" << worker);
     worker->OnUvHandleClose(handle);
@@ -621,7 +621,7 @@ void Worker::AddUvAsyncEvent(WorkerManager::EventType type)
         return;
     }
     //{
-    //    LOG_LYC_INFO("Worker::AddUvAsyncEvent type:" << type << ", " << m_worker_manager->GetEventTypeStr(type)
+    //    LOG_INFO("Worker::AddUvAsyncEvent type:" << type << ", " << m_worker_manager->GetEventTypeStr(type)
     //                                                 << ", event_info:" << &m_worker_manager_task_event_info[type]
     //                                                 << ", worker_manager:" << m_worker_manager
     //                                                 << ", worker_name:" << GetName() << ", worker:" << this);
@@ -634,7 +634,7 @@ void Worker::AddUvAsyncEvent(WorkerManager::EventType type)
             && type <= WorkerManager::EventType::NOTIFY_WORKER_CLOSE_NOW) {
             WorkerManagerTaskEventInfo& event_info = m_worker_manager_task_event_info[type];
             poco_assert(event_info.data);
-            LOG_LYC_INFO("Worker::AddUvAsyncEvent "
+            LOG_INFO("Worker::AddUvAsyncEvent "
                          << ", type:" << WorkerManager::GetEventTypeStr(type) << ", event_info:" << &event_info
                          << ", m_worker_manager:" << m_worker_manager);
             int a = 0;
@@ -716,7 +716,7 @@ void Worker::OnTime(uv_timer_t* handle, int64_t now_time)
     double curr_recv_back_unit    = curr_recv_back_bytes / UNIT;
 
     // 打印日志(设置2位小数，确保输出清晰)
-    // LOG_LYC_INFO("Session OnTime this:"
+    // LOG_INFO("Session OnTime this:"
     //             << this << " | 每秒统计:"
     //             << " 向内部输出：" << delta_output_front_pkg << "包, 数据量:" << std::fixed
     //             << std::setprecision(2) << output_front_unit << "MB"
@@ -734,7 +734,7 @@ void Worker::OnTime(uv_timer_t* handle, int64_t now_time)
         << std::setprecision(2) << recv_front_unit << UNIT_STR << "/s, len:" << std::to_string(curr_recv_front_unit)
         << "; 从外部接收：package:" << std::to_string(delta_recv_back_pkg) << ", speed:" << std::fixed
         << std::setprecision(2) << recv_back_unit << UNIT_STR << "/s, len:" << std::to_string(curr_recv_back_unit);
-    LOG_LYC_INFO(oss.str());
+    LOG_INFO(oss.str());
 
     // 更新上一次的记录值(供下次计算增量)
     m_last_output_to_front_package = curr_output_front_pkg;

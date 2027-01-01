@@ -699,7 +699,7 @@ void ProxyNode::ReportFormalWorkerClosed(Worker* worker)
         poco_assert(false);
     }
 
-    LOG_LYC_INFO("ProxyNode::ReportFormalWorkerClosed " << worker->GetName() << ", worker:" << worker
+    LOG_INFO("ProxyNode::ReportFormalWorkerClosed " << worker->GetName() << ", worker:" << worker
                                                         << ", this:" << this);
 
     if (m_proxy_node_life_cycle < LIFE_WAIT_CLOSE && m_hole_worker == nullptr && m_listen_worker == nullptr

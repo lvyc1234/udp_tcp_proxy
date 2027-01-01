@@ -14,7 +14,7 @@ TcpWorker::TcpWorker(uv_tcp_t* uv_handle, const Poco::Net::SocketAddress& peer_a
 
 TcpWorker::~TcpWorker()
 {
-    LOG_LYC_INFO("lyc_debug ERROR TcpWorker::~TcpWorker delete "
+    LOG_INFO("ERROR TcpWorker::~TcpWorker delete "
                  << ", this:" << this);
     std::lock_guard<std::mutex> lock(m_wait_wite_cb_msg_infos_mutex);
     for (auto it = m_wait_wite_cb_msg_infos.begin(); it != m_wait_wite_cb_msg_infos.end(); ++it) {
@@ -59,7 +59,7 @@ int32_t TcpWorker::OnRead(MsgInfo* msg_info)
     Worker* front_worker = GetFront();
     do {
         if (msg_info->buffer_size == 0) {
-            // LOG_LYC_INFO("lyc_debug ERROR TcpWorker::OnRead buffer_size == 0 "
+            // LOG_INFO("ERROR TcpWorker::OnRead buffer_size == 0 "
             //              << ", status:" << msg_info->status << ", this:" << this);
             break;
         }
@@ -69,8 +69,8 @@ int32_t TcpWorker::OnRead(MsgInfo* msg_info)
         }
         //{
         //    std::string msg = std::string(msg_info->buffer, msg_info->buffer_size);
-        //    LOG_LYC_INFO("lyc_debug TcpWorker::OnRead len:" << msg.size() << ", msg:" << msg);
-        //    // LOG_LYC_INFO("lyc_debug TcpWorker::OnRead len:" << msg.size());
+        //    LOG_INFO("TcpWorker::OnRead len:" << msg.size() << ", msg:" << msg);
+        //    // LOG_INFO("TcpWorker::OnRead len:" << msg.size());
         //}
 
         AddRecvFromBackCount(msg_info->buffer_size);
@@ -127,15 +127,15 @@ int32_t TcpWorker::OnRead(MsgInfo* msg_info)
                       << ", session_info:" << session_info << ", this:" << this);
         }
         if (!GetReportClose()) {
-            LOG_LYC_INFO(
-                "lyc_debug ERROR TcpWorker::OnRead buffer_size < 0 SetCanWrite front_worker false remove ReadEvent"
+            LOG_INFO(
+                "ERROR TcpWorker::OnRead buffer_size < 0 SetCanWrite front_worker false remove ReadEvent"
                 << ", buffer_size:" << buffer_size << ", session_uid:" << session_info->GetSessionUid()
                 << ", session_info:" << session_info << ", this:" << this);
             SetReportClose();
             m_session_info->ReportSessionNeedClose(this, GetOutputToFrontBytes(), true);
         } else {
-            LOG_LYC_INFO(
-                "lyc_debug ERROR TcpWorker::OnRead buffer_size < 0 SetCanWrite front_worker false remove ReadEvent is ReportClose"
+            LOG_INFO(
+                "ERROR TcpWorker::OnRead buffer_size < 0 SetCanWrite front_worker false remove ReadEvent is ReportClose"
                 << ", buffer_size:" << buffer_size << ", session_uid:" << session_info->GetSessionUid()
                 << ", session_info:" << session_info << ", this:" << this);
         }
@@ -229,13 +229,13 @@ void TcpWorker::OnTaskWrite()
             send_buf[index] = uv_buf_init(msg_info->buffer, msg_info->buffer_size);
             //{
             //    std::string msg = std::string(send_buf[index].base, send_buf[index].len);
-            //    LOG_LYC_INFO("TcpWorker::OnTaskWrite msg_len:"
+            //    LOG_INFO("TcpWorker::OnTaskWrite msg_len:"
             //                 << msg.length() << ", msg_info->buffer_size:" << msg_info->buffer_size << ", msg_info:"
             //                 << msg_info << ", ((void*)msg_info->buffer):" << (&*msg_info->buffer )<< ", msg:" <<
             //                 msg);
             //}
             //{
-            //    LOG_LYC_INFO("TcpWorker::OnTaskWrite buffer_size:" << msg_info->buffer_size);
+            //    LOG_INFO("TcpWorker::OnTaskWrite buffer_size:" << msg_info->buffer_size);
             //}
             all_msg_size += msg_info->buffer_size;
             m_wait_send_byte -= msg_info->buffer_size;
@@ -252,7 +252,7 @@ void TcpWorker::OnTaskWrite()
     send_req->data          = msg_info;
     msg_info->user_data     = send_req;
     //{
-    //    LOG_LYC_INFO("TcpWorker::OnTaskWrite send_req:" << send_req << ", m_uv_handle:" << m_uv_handle
+    //    LOG_INFO("TcpWorker::OnTaskWrite send_req:" << send_req << ", m_uv_handle:" << m_uv_handle
     //                                                    << ", send_buf_count:" << send_buf_count << ", send_buf:"
     //                                                    << send_buf << ", all_msg_size:" << all_msg_size);
     //}
@@ -287,10 +287,10 @@ void TcpWorker::OnUpdateReadEvent(uv_loop_t* loop, bool add_read)
 
 int32_t TcpWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
 {
-    if (m_lyc_tmep_max_input_from_front < len) {
-        m_lyc_tmep_max_input_from_front = len;
-        LOG_LYC_INFO("TcpWorker::InputDataFromFront "
-                     << ", m_lyc_tmep_max_input_from_front:" << m_lyc_tmep_max_input_from_front << ", this:" << this);
+    if (m_max_input_from_front < len) {
+        m_max_input_from_front = len;
+        LOG_INFO("TcpWorker::InputDataFromFront "
+                     << ", m_max_input_from_front:" << m_max_input_from_front << ", this:" << this);
     }
     MsgInfo* msg_info = nullptr;
     {
@@ -310,7 +310,7 @@ int32_t TcpWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
             memcpy(msg_info->buffer + msg_info->buffer_size, buffer + copy_count, once_copy);
             //{
             //    std::string msg = std::string(msg_info->buffer, msg_info->buffer_size);
-            //    LOG_LYC_INFO("TcpWorker::InputDataFromFront "
+            //    LOG_INFO("TcpWorker::InputDataFromFront "
             //                 << ", &buffer:" << &buffer << ", msg_info:" << msg_info
             //                 << ", ((void*)msg_info->buffer):" << (&*msg_info->buffer )<< ", copy_count:" <<
             //                 copy_count
@@ -352,7 +352,7 @@ void TcpWorker::CloseForActive(uv_loop_t* loop)
     Worker*     back_worker   = GetBack();
     SetCanWrite(front_worker, false);
     m_life_cycle = WAIT_ACTIVE_CLOSE;
-    LOG_LYC_INFO("lyc_debug ERROR TcpWorker::CloseForActive "
+    LOG_INFO("ERROR TcpWorker::CloseForActive "
                  << ", m_commit_close_uv:" << m_commit_close_uv << ", m_life_cycle:" << m_life_cycle
                  << ", m_uv_handle:" << m_uv_handle << ", loop:" << loop << ", back_worker:" << back_worker
                  << ", current_bytes:" << current_bytes << ", session_bytes:" << session_bytes
@@ -373,7 +373,7 @@ void TcpWorker::CloseForPassive(uv_loop_t* loop)
     std::string session_uid   = m_session_info->GetSessionUid();
     Worker*     front_worker  = GetFront();
     Worker*     back_worker   = GetBack();
-    LOG_LYC_INFO("lyc_debug ERROR TcpWorker::CloseForPassive "
+    LOG_INFO("ERROR TcpWorker::CloseForPassive "
                  << ", m_commit_close_uv:" << m_commit_close_uv << ", m_life_cycle:" << m_life_cycle
                  << ", m_uv_handle:" << m_uv_handle << ", loop:" << loop << ", back_worker:" << back_worker
                  << ", current_bytes:" << current_bytes << ", session_bytes:" << session_bytes
@@ -389,7 +389,7 @@ void TcpWorker::CloseForPassive(uv_loop_t* loop)
 
 int64_t TcpWorker::CloseNow(uv_loop_t* loop)
 {
-    LOG_LYC_INFO("lyc_debug ERROR TcpWorker::CloseNow "
+    LOG_INFO("ERROR TcpWorker::CloseNow "
                  << ", m_commit_close_uv:" << m_commit_close_uv << ", m_life_cycle:" << m_life_cycle
                  << ", m_uv_handle:" << m_uv_handle << ", loop:" << loop << ", this:" << this);
     poco_assert(m_session_info);
@@ -414,10 +414,10 @@ void TcpWorker::FrontCanWriteCallback(bool can_write)
 {
     if (can_write && m_read_can_working) {
         UpdateReadEvent(true);
-        // LOG_LYC_INFO("lyc_debug TcpWorker::FrontCanWriteCallback Add ReadEvent");
+        // LOG_INFO("TcpWorker::FrontCanWriteCallback Add ReadEvent");
     } else if (!can_write && m_write_can_working) {
         UpdateReadEvent(false);
-        // LOG_LYC_INFO("lyc_debug TcpWorker::FrontCanWriteCallback Delete ReadEvent");
+        // LOG_INFO("TcpWorker::FrontCanWriteCallback Delete ReadEvent");
     }
 }
 
@@ -514,7 +514,7 @@ void TcpWorker::OnInitUvHandleByAddrEvent(uv_loop_t* loop, const Poco::Net::Sock
                           << err << ", ip:" << addr.host().toString() << ", port:" << addr.port() << ", this:" << this);
                 break;
             }
-            LOG_LYC_INFO("TcpWorker::OnInitUvHandleByAddrEvent uv_tcp_connect connect_req:"
+            LOG_INFO("TcpWorker::OnInitUvHandleByAddrEvent uv_tcp_connect connect_req:"
                          << connect_req << ", m_uv_handle:" << m_uv_handle << ", addr4:" << addr.toString()
                          << ", this:" << this);
             err = uv_tcp_connect(connect_req, (uv_tcp_t*)m_uv_handle, (const sockaddr*)&dest_addr, ConnectEventCb);
@@ -525,7 +525,7 @@ void TcpWorker::OnInitUvHandleByAddrEvent(uv_loop_t* loop, const Poco::Net::Sock
                           << err << ", ip:" << addr.host().toString() << ", port:" << addr.port());
                 break;
             }
-            LOG_LYC_INFO("TcpWorker::OnInitUvHandleByAddrEvent uv_tcp_connect connect_req:"
+            LOG_INFO("TcpWorker::OnInitUvHandleByAddrEvent uv_tcp_connect connect_req:"
                          << connect_req << ", m_uv_handle:" << m_uv_handle << ", addr6:" << addr.toString()
                          << ", this:" << this);
             err = uv_tcp_connect(connect_req, (uv_tcp_t*)m_uv_handle, (const sockaddr*)&dest_addr, ConnectEventCb);
@@ -609,7 +609,7 @@ void TcpWorker::OnConnect(uv_connect_t* req, int status)
         SetCanWrite(back_worker, true);
         SetCanWrite(front_worker, true);
     }
-    LOG_LYC_INFO("TcpWorker::OnConnect end, this:" << this << ", delete req:" << req);
+    LOG_INFO("TcpWorker::OnConnect end, this:" << this << ", delete req:" << req);
     delete req;
 }
 
@@ -732,7 +732,7 @@ int32_t TcpWorker::ConsumeWaitOutputFront()
         }
         //{
         //    std::string msg = std::string(msg_info->buffer, msg_info->buffer_size);
-        //    LOG_LYC_INFO("lyc_debug TcpWorker::ConsumeWaitOutputFront 1 OutputDataToFront len:"
+        //    LOG_INFO("TcpWorker::ConsumeWaitOutputFront 1 OutputDataToFront len:"
         //                 << msg.size() << ", msg:" << msg << ", this:" << this);
         //}
         used = msg_info->buffer_size;
@@ -742,7 +742,7 @@ int32_t TcpWorker::ConsumeWaitOutputFront()
             if (num > 0) {
                 //{
                 //    std::string msg = std::string(msg_info->buffer + output_msg_info_size, once_output);
-                //    LOG_LYC_INFO("lyc_debug TcpWorker::ConsumeWaitOutputFront OutputDataToFront len:"
+                //    LOG_INFO("TcpWorker::ConsumeWaitOutputFront OutputDataToFront len:"
                 //                 << msg.size() << ", msg:" << msg << ", this:" << this);
                 //}
                 poco_assert(num == once_output);

@@ -28,10 +28,6 @@ enum LogLevel
 #define LOG_ERROR(...) LOG4CPLUS_ERROR(LogHelper::ProxyLogger, __VA_ARGS__)
 #define LOG_FATAL(...) LOG4CPLUS_FATAL(LogHelper::ProxyLogger, __VA_ARGS__)
 
-#define LOG_LYC_TRACE(...) LOG4CPLUS_TRACE(LogHelper::ProxyLogger, __VA_ARGS__)
-#define LOG_LYC_DEBUG(...) LOG4CPLUS_DEBUG(LogHelper::ProxyLogger, __VA_ARGS__)
-#define LOG_LYC_INFO(...) LOG4CPLUS_INFO(LogHelper::ProxyLogger, __VA_ARGS__)
-
 // suggest closing unicode
 #ifdef UNICODE
 #    include <codecvt>

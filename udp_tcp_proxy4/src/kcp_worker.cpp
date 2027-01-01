@@ -14,7 +14,7 @@ KcpWorker::~KcpWorker()
     if (m_kcp) {
         std::lock_guard<std::mutex> lock(m_kcp_mutex);
         ikcp_release(m_kcp);
-        LOG_LYC_INFO("KcpWorker::~KcpWorker " << GetName() << " ikcp_release:" << m_kcp << ", this:" << this);
+        LOG_INFO("KcpWorker::~KcpWorker " << GetName() << " ikcp_release:" << m_kcp << ", this:" << this);
         m_kcp = nullptr;
     }
 }
@@ -118,7 +118,7 @@ void KcpWorker::OnTime(uv_timer_t* handle, int64_t now_time)
 {
     if (m_temp_flag == 1) {
         m_temp_flag = 2;
-        LOG_LYC_INFO("lyc_debug ERROR KcpWorker::OnTime "
+        LOG_INFO("ERROR KcpWorker::OnTime "
                      << ", now_time:" << now_time << ", m_temp_flag:" << m_temp_flag << ", conv:" << m_conv
                      << ", this:" << this);
     }
@@ -142,7 +142,7 @@ void KcpWorker::OnTime(uv_timer_t* handle, int64_t now_time)
             return;
         } else {
             if (now_time > m_tremp_print_life_cycle_close_time + 5000) {
-                LOG_LYC_INFO("lyc_debug ERROR KcpWorker::OnTime "
+                LOG_INFO("ERROR KcpWorker::OnTime "
                              << ", now_time:" << now_time << ", m_life_cycle:" << m_life_cycle
                              << ", current_bytes:" << current_bytes << ", session_bytes:" << session_bytes
                              << ", need_close:" << need_close << ", conv:" << m_conv << ", this:" << this);
@@ -150,7 +150,7 @@ void KcpWorker::OnTime(uv_timer_t* handle, int64_t now_time)
             }
         }
     }
-    // LOG_LYC_INFO("KcpWorker::OnTime now_time:" << now_time);
+    // LOG_INFO("KcpWorker::OnTime now_time:" << now_time);
     int64_t last_print_time = m_last_print_time;
     Worker::OnTime(handle, now_time);
     // if (m_kcp && now - m_next_recv_time >= m_kcp->interval) {
@@ -158,19 +158,19 @@ void KcpWorker::OnTime(uv_timer_t* handle, int64_t now_time)
         AddReadTask();
         m_next_recv_time = now_time;
     }
-    // LOG_LYC_INFO("KcpWorker::OnTime "
+    // LOG_INFO("KcpWorker::OnTime "
     //              << ", now_time 1:" << now_time << ", m_next_update_time:" << m_next_update_time
     //              << ", dif:" << now_time - m_next_update_time);
     //  if (m_kcp && now_time - m_next_update_time >= m_kcp->interval) {
     if (m_kcp && now_time > m_next_update_time && m_kcp_can_send) {
-        // LOG_LYC_INFO("KcpWorker::OnTime "
+        // LOG_INFO("KcpWorker::OnTime "
         //              << ", now_time 2:" << now_time << ", m_next_update_time:" << m_next_update_time
         //              << ", dif:" << now_time - m_next_update_time);
         AddWriteTask();
         m_next_update_time = now_time;
         if (m_temp_flag == 2) {
             m_temp_flag = 3;
-            LOG_LYC_INFO("lyc_debug ERROR KcpWorker::OnTime "
+            LOG_INFO("ERROR KcpWorker::OnTime "
                          << ", now_time:" << now_time << ", m_temp_flag:" << m_temp_flag << ", conv:" << m_conv
                          << ", this:" << this);
         }
@@ -192,7 +192,7 @@ void KcpWorker::OnTime(uv_timer_t* handle, int64_t now_time)
         if (curr_total == last_total) {
             break;
         }
-        LOG_LYC_INFO("KcpWorker::OnTime "
+        LOG_INFO("KcpWorker::OnTime "
                      << ", m_kcp_recv_package:" << curr_kcp_recv_package << ", m_kcp_recv_bytes:" << curr_kcp_recv_bytes
                      << ", m_kcp_send_package:" << curr_kcp_send_package
                      << ", m_kcp_send_bytes:" << curr_kcp_send_bytes);
@@ -267,13 +267,13 @@ void KcpWorker::ToCloseUv()
 
 int32_t KcpWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
 {
-    if (m_lyc_tmep_max_input_from_front < len) {
-        m_lyc_tmep_max_input_from_front = len;
-        LOG_LYC_INFO("KcpWorker::InputDataFromFront "
-                     << ", m_lyc_tmep_max_input_from_front:" << m_lyc_tmep_max_input_from_front << ", this:" << this);
+    if (m_max_input_from_front < len) {
+        m_max_input_from_front = len;
+        LOG_INFO("KcpWorker::InputDataFromFront "
+                     << ", m_max_input_from_front:" << m_max_input_from_front << ", this:" << this);
     }
     //{
-    //    LOG_LYC_INFO("lyc_debug ERROR KcpWorker::InputDataFromFront "
+    //    LOG_INFO("ERROR KcpWorker::InputDataFromFront "
     //                 << ", len:" << len << ", buffer_hex:" << WorkerManager::ToHexString(buffer, len)
     //                 << ", buffer:" << buffer << ", this:" << this);
     //}
@@ -292,10 +292,10 @@ int32_t KcpWorker::InputDataFromFront(const uint8_t* buffer, int32_t len)
 
 int32_t KcpWorker::InputDataFromBack(const uint8_t* buffer, int32_t len)
 {
-    if (m_lyc_tmep_max_input_from_back < len) {
-        m_lyc_tmep_max_input_from_back = len;
-        LOG_LYC_INFO("KcpWorker::InputDataFromBack "
-                     << ", m_lyc_tmep_max_input_from_back:" << m_lyc_tmep_max_input_from_back << ", this:" << this);
+    if (m_max_input_from_back < len) {
+        m_max_input_from_back = len;
+        LOG_INFO("KcpWorker::InputDataFromBack "
+                     << ", m_max_input_from_back:" << m_max_input_from_back << ", this:" << this);
     }
     int32_t ret = 0;
     if (!m_kcp_can_send) {
@@ -323,7 +323,7 @@ void KcpWorker::CloseForActive(uv_loop_t* loop)
     Worker*     front_worker  = GetFront();
     Worker*     back_worker   = GetBack();
     m_life_cycle              = WAIT_ACTIVE_CLOSE;
-    LOG_LYC_INFO("lyc_debug ERROR KcpWorker::CloseForActive "
+    LOG_INFO("ERROR KcpWorker::CloseForActive "
                  << ", m_commit_close_uv:" << m_commit_close_uv << ", m_life_cycle:" << m_life_cycle
                  << ", m_uv_handle:" << m_uv_handle << ", loop:" << loop << ", back_worker:" << back_worker
                  << ", current_bytes:" << current_bytes << ", session_bytes:" << session_bytes
@@ -344,7 +344,7 @@ void KcpWorker::CloseForPassive(uv_loop_t* loop)
     // 被动关闭，需接收完数据后才能关闭
     // 可以往头部、尾部写
     // 可以从头部接收数据，不能从尾部接收数据
-    LOG_LYC_INFO("KcpWorker::CloseForPassive "
+    LOG_INFO("KcpWorker::CloseForPassive "
                  << ", loop:" << loop << ", conv:" << m_conv << ", this:" << this);
     poco_assert(m_session_info);
     poco_assert(m_life_cycle >= CREATED && m_life_cycle <= LINKED);
@@ -353,7 +353,7 @@ void KcpWorker::CloseForPassive(uv_loop_t* loop)
     std::string session_uid   = m_session_info->GetSessionUid();
     Worker*     front_worker  = GetFront();
     Worker*     back_worker   = GetBack();
-    LOG_LYC_INFO("lyc_debug ERROR KcpWorker::CloseForPassive "
+    LOG_INFO("ERROR KcpWorker::CloseForPassive "
                  << ", m_commit_close_uv:" << m_commit_close_uv << ", m_life_cycle:" << m_life_cycle
                  << ", m_uv_handle:" << m_uv_handle << ", loop:" << loop << ", back_worker:" << back_worker
                  << ", current_bytes:" << current_bytes << ", session_bytes:" << session_bytes
@@ -377,7 +377,7 @@ void KcpWorker::CloseForPassive(uv_loop_t* loop)
 
 int64_t KcpWorker::CloseNow(uv_loop_t* loop)
 {
-    LOG_LYC_INFO("KcpWorker::CloseNow "
+    LOG_INFO("KcpWorker::CloseNow "
                  << ", loop:" << loop << ", conv:" << m_conv << ", this:" << this);
     poco_assert(m_session_info);
     poco_assert(m_life_cycle >= CREATED && m_life_cycle < NOW_CLOSE);
@@ -426,7 +426,7 @@ void KcpWorker::FirstMsgSend()
         std::lock_guard<std::mutex> lock(m_kcp_mutex);
         ret = ikcp_send(m_kcp, first_msg.c_str(), first_msg.size());
         //{
-        //    LOG_LYC_INFO("lyc_debug KcpWorker::FirstMsgSend " << GetName() << " ikcp_send len:" << m_first_msg.size()
+        //    LOG_INFO("KcpWorker::FirstMsgSend " << GetName() << " ikcp_send len:" << m_first_msg.size()
         //                                                      << ", msg:" << m_first_msg << ", this:" << this);
         //}
         ikcp_update(m_kcp, GetCurrentMs());
@@ -516,10 +516,10 @@ int32_t KcpWorker::SendKcp(const uint8_t* buffer, const int32_t& len, bool need_
         ret = ikcp_send(m_kcp, (const char*)buffer, len);
         // if (len > 30) {
         //     std::string msg = std::string((const char*)buffer, len);
-        //     // LOG_LYC_INFO("lyc_debug KcpWorker::SendKcp " << GetName() << " ikcp_send len:" << len << ", msg:" <<
+        //     // LOG_INFO("KcpWorker::SendKcp " << GetName() << " ikcp_send len:" << len << ", msg:" <<
         //     msg
         //     //                                              << ", this:" << this);
-        //     LOG_LYC_INFO("lyc_debug KcpWorker::SendKcp " << GetName() << " ikcp_send len:" << len << ", this:" <<
+        //     LOG_INFO("KcpWorker::SendKcp " << GetName() << " ikcp_send len:" << len << ", this:" <<
         //     this);
         // }
         if (need_flush) {
@@ -532,7 +532,7 @@ int32_t KcpWorker::SendKcp(const uint8_t* buffer, const int32_t& len, bool need_
         Worker* back_worker = GetBack();
         SetCanWrite(back_worker, false);
         // if (CanWrite(back_worker) || 1) {
-        //     // LOG_LYC_TRACE("KcpWorker::SendKcp SetCanWrite Back:" << back_worker << ", false conv:" << m_conv);
+        //     // LOG_TRACE("KcpWorker::SendKcp SetCanWrite Back:" << back_worker << ", false conv:" << m_conv);
         //     SetCanWrite(back_worker, false);
         // }
         //  m_socket_pair.NotifyCanWrite();
@@ -541,7 +541,7 @@ int32_t KcpWorker::SendKcp(const uint8_t* buffer, const int32_t& len, bool need_
         AddWriteTask();
     }
 
-    // LOG_LYC_TRACE("KcpWorker::Send ikcp_send code:" << ret << ", len:" << len << ", conv:" << m_conv);
+    // LOG_TRACE("KcpWorker::Send ikcp_send code:" << ret << ", len:" << len << ", conv:" << m_conv);
     if (ret < 0) {
         LOG_ERROR("KcpWorker::Send ikcp_send failed with code:" << ret << ", len:" << len << ", conv:" << m_conv);
     } else {
@@ -584,12 +584,12 @@ int32_t KcpWorker::RecvKcp(int64_t now_time)
             std::lock_guard<std::mutex> lock(m_kcp_mutex);
             peeksize = ikcp_peeksize(m_kcp);
         }
-        // LOG_LYC_INFO("lyc_debug KcpWorker::RecvKcp CanWrite is false back_worker:" << back_worker << " peeksize:"
+        // LOG_INFO("KcpWorker::RecvKcp CanWrite is false back_worker:" << back_worker << " peeksize:"
         //                                                                            << peeksize << " conv:" <<
         //                                                                            m_conv);
         return ret;
     } else {
-        // LOG_LYC_INFO("lyc_debug KcpWorker::RecvKcp CanWrite is true back_worker:" << back_worker << " conv:" <<
+        // LOG_INFO("KcpWorker::RecvKcp CanWrite is true back_worker:" << back_worker << " conv:" <<
         // m_conv);
     }
     MsgInfo* msg_info = nullptr;
@@ -604,10 +604,10 @@ int32_t KcpWorker::RecvKcp(int64_t now_time)
         }
         //{
         //    std::string msg;
-        //    LOG_LYC_INFO("lyc_debug KcpWorker::RecvKcp ikcp_recv ret:" << ret);
+        //    LOG_INFO("KcpWorker::RecvKcp ikcp_recv ret:" << ret);
         //    if (ret > 0) {
         //        msg = std::string((const char*)msg_info->buffer, ret);
-        //        LOG_LYC_INFO("lyc_debug KcpWorker::RecvKcp ikcp_recv len:" << ret << " msg:" << msg);
+        //        LOG_INFO("KcpWorker::RecvKcp ikcp_recv len:" << ret << " msg:" << msg);
         //    }
         //}
         if (ret > 0) {
@@ -663,7 +663,7 @@ int32_t KcpWorker::RecvKcp(int64_t now_time)
         std::lock_guard<std::mutex> lock(m_wait_send_msg_mutex);
         while (!m_wait_send_msg.empty()) {
             if (!back_worker->CanWrite(this)) {
-                LOG_LYC_DEBUG("KcpWorker::RecvKcp CanWrite is false back_worker:" << back_worker << " conv:" << m_conv);
+                LOG_DEBUG("KcpWorker::RecvKcp CanWrite is false back_worker:" << back_worker << " conv:" << m_conv);
                 break;
             }
             msg_info   = m_wait_send_msg.front();
@@ -696,7 +696,7 @@ int32_t KcpWorker::RecvKcp(int64_t now_time)
     }
     poco_assert(m_temp_get_release_count == 0);
     if (m_name != "KcpSignalWorker" && now_time > m_tremp_print_recv_time + 5000) {
-        LOG_LYC_INFO("KcpWorker::RecvKcp lyc_tmep "
+        LOG_INFO("KcpWorker::RecvKcp"
                      << ", thread_id:" << std::this_thread::get_id() << ", conv:" << m_kcp->conv << ", this:" << this);
         m_tremp_print_recv_time = now_time;
     }
@@ -715,7 +715,7 @@ int32_t KcpWorker::KcpUpdate(int64_t now_time)
     uint32_t next_time = 0;
     if (m_temp_flag == 3) {
         m_temp_flag = 4;
-        LOG_LYC_INFO("lyc_debug ERROR KcpWorker::KcpUpdate "
+        LOG_INFO("ERROR KcpWorker::KcpUpdate "
                      << ", now_time:" << now_time << ", m_temp_flag:" << m_temp_flag << ", conv:" << m_conv
                      << ", this:" << this);
     }
@@ -724,7 +724,7 @@ int32_t KcpWorker::KcpUpdate(int64_t now_time)
         std::lock_guard<std::mutex> lock(m_kcp_mutex);
         ret = ikcp_waitsnd(m_kcp);
         // if (GetName() == "KcpWorker") {
-        //     LOG_LYC_INFO("KcpWorker::KcpUpdate "
+        //     LOG_INFO("KcpWorker::KcpUpdate "
         //                  << ", now_time:" << now_time << ", wait_send_countv:" << ret);
         // }
         next_time = ikcp_check(m_kcp, now_time);
@@ -745,7 +745,7 @@ int32_t KcpWorker::KcpUpdate(int64_t now_time)
     if (m_kcp_can_send && wait_send_count < m_kcp->snd_wnd / 2) {
         Worker* back_worker = GetBack();
         SetCanWrite(back_worker, true);
-        // LOG_LYC_INFO("KcpWorker::KcpUpdate SetCanWrite Back:" << back_worker << ", wait_send_count:" <<
+        // LOG_INFO("KcpWorker::KcpUpdate SetCanWrite Back:" << back_worker << ", wait_send_count:" <<
         // wait_send_count
         //                                                       << ", true conv:" << m_conv);
     }
@@ -759,7 +759,7 @@ int32_t KcpWorker::KcpInput(const uint8_t* buffer, int32_t len)
     //{
     //    if (len > KCP_HEAD_LEN) {
     //        std::string msg_hex = WorkerManager::ToHexString((const char*)buffer + KCP_HEAD_LEN, len - KCP_HEAD_LEN);
-    //        LOG_LYC_INFO("lyc_debug KcpWorker::KcpInput " << GetName() << " len:" << len - KCP_HEAD_LEN
+    //        LOG_INFO("KcpWorker::KcpInput " << GetName() << " len:" << len - KCP_HEAD_LEN
     //                                                      << ", msg_hex:" << msg_hex << ", this:" << this);
     //    }
     //}
@@ -777,7 +777,7 @@ int32_t KcpWorker::KcpInput(const uint8_t* buffer, int32_t len)
         if (!GetIsFormalWorker()) {
             AddRecvFromFrontCount(len);
         }
-        // LOG_LYC_DEBUG("KcpWorker::KcpInput KCP ikcp_input len:" << len << ", conv:" << m_conv);
+        // LOG_DEBUG("KcpWorker::KcpInput KCP ikcp_input len:" << len << ", conv:" << m_conv);
     }
     // if (m_recv_from_front_bytes - m_last_recv_from_front_bytes > KB * 50) {
     if (peeksize > 0) {
@@ -823,13 +823,13 @@ int32_t KcpWorker::KcpOutput(const char* buf, int len, ikcpcb* kcp, void* user)
     int32_t ret = 0;
     //{
     //    std::string msg = std::string((const char*)buf, len);
-    //    LOG_LYC_INFO("lyc_debug KcpWorker::KcpOutput " << kcp_worker->GetName() << " len:" << len << ", msg:" <<
+    //    LOG_INFO("KcpWorker::KcpOutput " << kcp_worker->GetName() << " len:" << len << ", msg:" <<
     //    msg
     //                                                   << ", this:" << kcp_worker);
     //}
 
     //{
-    //    LOG_LYC_INFO("lyc_debug KcpWorker::KcpOutput " << kcp_worker->GetName() << " len:" << len
+    //    LOG_INFO("KcpWorker::KcpOutput " << kcp_worker->GetName() << " len:" << len
     //                                                   << ", this:" << kcp_worker);
     //}
     ret = front_worker->InputDataFromBack((const uint8_t*)buf, len);
@@ -844,11 +844,11 @@ int32_t KcpWorker::KcpOutput(const char* buf, int len, ikcpcb* kcp, void* user)
     int64_t temp_num = (kcp_worker->GetOutputToFrontBytes() / temp_interval) * temp_interval;
     kcp_worker->AddOutputToFrontCount(ret);
     if ((kcp_worker->GetOutputToFrontBytes() - temp_num) >= temp_interval) {
-        LOG_LYC_TRACE("KcpWorker::KcpOutput now m_output_to_front_bytes:"
+        LOG_TRACE("KcpWorker::KcpOutput now m_output_to_front_bytes:"
                       << kcp_worker->GetOutputToFrontBytes() << ", conv:" << kcp->conv << ", temp_num:" << temp_num
                       << ", old_byte:" << old_byte);
         {
-            LOG_LYC_TRACE("KCP stats conv="
+            LOG_TRACE("KCP stats conv="
                           << kcp_worker->m_kcp->conv << " snd_una=" << kcp_worker->m_kcp->snd_una
                           << " snd_nxt=" << kcp_worker->m_kcp->snd_nxt << " rcv_nxt=" << kcp_worker->m_kcp->rcv_nxt
                           << " wait_snd=" << ikcp_waitsnd(kcp_worker->m_kcp) << " rtt=" << kcp_worker->m_kcp->rx_srtt
