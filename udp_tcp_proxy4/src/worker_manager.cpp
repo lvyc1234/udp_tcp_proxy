@@ -21,9 +21,12 @@ const char* WorkerManager::m_event_type_str[EVENT_TYPE_COUNT + 1] = {"NONE     "
                                                                      "NOTIFY_WORKER_CLOSE_NOW",
                                                                      "EVENT_TYPE_COUNT"};
 
-WorkerManager::WorkerManager(ProxyManager* proxy_center) : m_uv_loop{}, m_proxy_manager(proxy_center) {}
+WorkerManager::WorkerManager(ProxyManager* proxy_center) : m_proxy_manager(proxy_center) {}
 
-WorkerManager::~WorkerManager() {}
+WorkerManager::~WorkerManager()
+{
+    StopLoop();
+}
 
 int32_t WorkerManager::Init(int32_t thread_index)
 {
@@ -39,12 +42,10 @@ int32_t WorkerManager::Init(int32_t thread_index)
     if (thread_index >= 0 && thread_index < max_thread_count) {
         m_thread_index = thread_index;
     }
-    Start();
-    return err;
+    return Start();
 }
 
 #if defined(__linux__) && !defined(__ANDROID__)
-#    define _GNU_SOURCE
 #    include <malloc.h>
 #endif
 
@@ -198,10 +199,10 @@ void WorkerManager::OnAsync(uv_async_t* handle)
         }
     }
     if (need_flush) {
+        std::lock_guard<std::mutex> lockwait(m_wait_remove_uv_async_event_set_mutex);
         std::lock_guard<std::mutex> lock(m_uv_async_event_set_mutex);
         std::ostringstream          intersection;
         int32_t                     intersection_size = 0;
-        std::lock_guard<std::mutex> lockwait(m_wait_remove_uv_async_event_set_mutex);
         int32_t                     size = m_uv_async_event_set.size();
         for (; it != uv_async_event_set.end(); ++it) {
             m_uv_async_event_set.emplace(*it);
@@ -215,18 +216,16 @@ void WorkerManager::OnAsync(uv_async_t* handle)
                      << ", old m_uv_async_event_set.size():" << size
                      << ", now m_uv_async_event_set.size():" << m_uv_async_event_set.size()
                      << ", intersection_size:" << intersection_size << ", intersection:" << intersection.str());
-        uv_async_send(m_uv_async);
+        uv_async_send(&m_uv_async);
     }
 }
 
-void WorkerManager::Start()
+int32_t WorkerManager::Start()
 {
-    if (m_uv_loop_running) {
-        return;
+    int err = StartLoop(this, 500, 5000);
+    if (err) {
+        return err;
     }
-    LOG_INFO("WorkerManager::Start this:" << this);
-    m_uv_loop_running = true;
-    m_thread          = std::thread(&WorkerManager::Loop, this);
     ThreadUtil::setThreadName(m_thread, "WorkerManager" + std::to_string(GetThreadIndex()));
     if (GetThreadIndex() >= 0) {
         bool res = ThreadUtil::setThreadCore(m_thread, GetThreadIndex());
@@ -236,26 +235,5 @@ void WorkerManager::Start()
             LOG_INFO("WorkerManager::Init setThreadCore m_thread:" << GetThreadIndex() << ", success this:" << this);
         }
     }
-}
-
-void WorkerManager::Loop()
-{
-    LOG_INFO("WorkerManager::Loop begin uv_loop_thread_index:" << GetThreadIndex() << ", m_uv_loop_running:"
-                                                               << m_uv_loop_running << ", this:" << this);
-
-    uv_loop_init(&m_uv_loop);
-    m_uv_loop.data = this;
-    InitUvAsyncEvent(&m_uv_loop);
-    LOG_INFO("WorkerManager::Loop InitUvAsyncEvent finish uv_loop_thread_index:"
-             << GetThreadIndex() << ", &m_uv_loop:" << &m_uv_loop << ", m_uv_loop_running:" << m_uv_loop_running
-             << ", this:" << this);
-
-    StartTimerUv(&m_uv_loop, 500, 5000);
-
-    // uv_write_t* req = malloc(sizeof(uv_write_t));
-    // uv_write(req, stream, write_buf, 1, on_write);
-    // uv_udp_send();
-    m_uv_loop_running = true;
-    uv_run(&m_uv_loop, UV_RUN_DEFAULT);
-    LOG_INFO("WorkerManager::Loop end uv_loop_thread_index:" << GetThreadIndex() << ", this:" << this);
+    return 0;
 }

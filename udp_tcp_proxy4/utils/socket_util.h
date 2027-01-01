@@ -122,8 +122,8 @@ public:
             pocoSock.close();
         } catch (...) {
             // close 出问题（不常见）
-            err = -2;
-            return err;
+            CloseClientFd(newHandle, err);
+            return -2;
         }
 
         out_handle = (uint64_t)newHandle;
@@ -171,9 +171,9 @@ public:
 
     static bool SockaddrToPoco(const struct sockaddr* addr, Poco::Net::SocketAddress& out)
     {
-        int addrlen = sizeof(*addr);
-        if (!addr || addrlen <= 0)
+        if (!addr || (addr->sa_family != AF_INET && addr->sa_family != AF_INET6))
             return false;
+        const auto addrlen = addr->sa_family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in);
         try {
             out = Poco::Net::SocketAddress(addr, (socklen_t)addrlen);
             return true;

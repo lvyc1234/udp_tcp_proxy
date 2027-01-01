@@ -15,6 +15,24 @@
 
 const char* ProxyNode::m_proxy_type_str[] = {"TCP_KCP_UDP", "TCP_TCP", "UDP_KCP_UDP", "UDP_UDP"};
 
+// A direct UDP tunnel has one persistent pair of sockets and no per-packet
+// session ID. Keep the whole worker chain alive until both reads have stopped.
+struct ProxyNode::UdpChannel
+{
+    WorkerManager* manager;
+    UdpWorker      tunnel;
+    UdpWorker      local;
+    SessionInfo    session;
+    std::unique_ptr<CryptoWorker> crypto;
+
+    UdpChannel(ProxyNode* node, WorkerManager* owner) :
+      manager(owner),
+      tunnel(new uv_udp_t{}, node->m_remote_hole_addr),
+      local(new uv_udp_t{}, node->m_proxy_node_addr),
+      session(node, node->m_proxy_manager->GenerateSessionUid(), &local, &tunnel)
+    {}
+};
+
 ProxyNode::ProxyNode(ProxyManager* proxy_manager) : m_proxy_manager(proxy_manager)
 {
 
@@ -25,10 +43,7 @@ ProxyNode::ProxyNode(ProxyManager* proxy_manager) : m_proxy_manager(proxy_manage
 
 ProxyNode::~ProxyNode()
 {
-    // if (m_reliable_worker) {
-    //     delete m_reliable_worker;
-    //     m_reliable_worker = nullptr;
-    // }
+    CloseDirectUdp();
 }
 
 int32_t ProxyNode::Init(ProxyInfo* proxy_info)
@@ -47,6 +62,11 @@ int32_t ProxyNode::Init(ProxyInfo* proxy_info)
     m_cryptor_seed_peer = proxy_info->cryptor_seed_peer;
 
     InitProxyType();
+    if (m_proxy_type == UDP_UDP) {
+        m_encrypt_type    = proxy_info->encrypt_type;
+        m_proxy_node_addr = Poco::Net::SocketAddress(proxy_info->proxy_local_ip, proxy_info->proxy_local_port);
+        return InitDirectUdp(*proxy_info);
+    }
     uint64_t new_handle_fd = 0;
     if (m_hole_socket_type == Poco::Net::SocketImpl::SOCKET_TYPE_STREAM) {
         // TODO: later add tcp worker
@@ -164,6 +184,11 @@ int32_t ProxyNode::StopProxy()
             return err;
         }
     }
+    if (m_udp_channel) {
+        CloseDirectUdp();
+        m_proxy_manager->RemoveProxyNode(this);
+        return 0;
+    }
     std::lock_guard<std::mutex> lock_session_info(m_sessions_mutex);
     Worker*                     session_worker = nullptr;
     for (auto it = m_sessions.begin(); it != m_sessions.end(); ++it) {
@@ -226,19 +251,6 @@ int32_t ProxyNode::InitAsProducer(ProxyInfo* proxy_info)
         return err;
     }
     m_proxy_node_addr = Poco::Net::SocketAddress(proxy_info->proxy_local_ip, proxy_info->proxy_local_port);
-    if (m_proxy_type == UDP_UDP) {
-        SessionInfo* session_info = CreateUdp2UdpProxyForProducer(m_hole_worker);
-        if (session_info == nullptr) {
-            LOG_ERROR("ProxyNode::InitAsProducer fail "
-                      << ", this:" << this);
-            // TODO close this proxy
-            return -1;
-        } else {
-            LOG_INFO("ProxyNode::InitAsProducer success"
-                     << ", session_info:" << session_info << ", session_uid:" << session_info->GetSessionUid()
-                     << ", this:" << this);
-        }
-    }
     return 0;
 }
 
@@ -582,197 +594,91 @@ SessionInfo* ProxyNode::CreateTcp2Kcp2UdpProxyForConsumer(Worker* first_back_wor
     return session_info;
 }
 
-SessionInfo* ProxyNode::CreateUdp2UdpProxyForProducer(Worker* first_front_worker)
+int32_t ProxyNode::InitDirectUdp(ProxyInfo& info)
 {
-    SessionInfo* session_info = nullptr;
-    int32_t      err          = 0;
-    LOG_INFO("ProxyManager::CreateUdp2UdpProxyForProducer "
-             << ", local_target_addr:" << GetProxyNodeAddr().toString() << ", first_front_worker:" << first_front_worker
-             << ", m_encrypt_type:" << m_encrypt_type << ", this:" << this);
-    if (first_front_worker == nullptr) {
-        LOG_ERROR("ProxyManager::CreateUdp2UdpProxyForProducer "
-                  << ", first_front_worker:" << first_front_worker << ", is nullprt"
-                  << ", this:" << this);
-        err = -1;
-        return session_info;
+    WorkerManager* manager = GetNextWorkerManager();
+    if (!manager || m_reliable_type != -1 || info.udp_client_idle_ms <= 0 ||
+        (m_encrypt_type != -1 && m_encrypt_type != 0)) {
+        return UV_EINVAL;
     }
-    std::string session_uid   = m_proxy_manager->GenerateSessionUid();
-    session_info              = new SessionInfo(this, session_uid, nullptr, first_front_worker);
-    uv_udp_t*  client         = new uv_udp_t{};
-    UdpWorker* udp_worker     = nullptr;
-    Worker*    encrypt_worker = nullptr;
-    Worker*    back_worker    = nullptr;
-    do {
-        udp_worker = new UdpWorker(client, GetProxyNodeAddr());
-        udp_worker->SetIsFront(false);
-        err = udp_worker->Init(m_proxy_manager->GetNextWorkerManager(), session_info);
-        if (err) {
-            LOG_ERROR("TcpAcceptWorker::OnRead tcp_worker->Init failed");
-            break;
+
+    auto  pending = std::make_unique<UdpChannel>(this, manager);
+    auto& channel = *pending;
+    channel.local.SetIsFront(false);
+    if (channel.tunnel.Init(manager, &channel.session) || channel.local.Init(manager, &channel.session)) {
+        return UV_EINVAL;
+    }
+    Worker* next = &channel.local;
+    if (m_encrypt_type == 0) {
+        channel.crypto = std::make_unique<CryptoWorker>();
+        if (channel.crypto->Init(manager, &channel.session)) {
+            return UV_EINVAL;
         }
-        back_worker = udp_worker;
-        if (m_encrypt_type >= 0) {
-            // TODO: add encrypt
-            // session_info->m_encrypt_worker = new;
-            if (m_encrypt_type == 0) {
-                encrypt_worker = new CryptoWorker();
-                encrypt_worker->Init(udp_worker->GetWorkerManager(), session_info);
-                CryptoWorker* crypto_worker = (CryptoWorker*)encrypt_worker;
-                crypto_worker->SetCryptorSeedMy(m_cryptor_seed_my);
-                crypto_worker->SetCryptorSeedPeer(m_cryptor_seed_peer);
-                std::string temp_public_key = "temp_public_key";
-                crypto_worker->SetPeerPublicKey(temp_public_key);
+        channel.crypto->SetCryptorSeedMy(m_cryptor_seed_my);
+        channel.crypto->SetCryptorSeedPeer(m_cryptor_seed_peer);
+        if (!channel.crypto->SetPeerPublicKey() || Worker::Link(channel.crypto.get(), next)) {
+            return UV_EINVAL;
+        }
+        next = channel.crypto.get();
+    }
+    if (Worker::Link(&channel.tunnel, next)) {
+        return UV_EINVAL;
+    }
+
+    // Opening and starting reads are ordered operations on one loop. A failed
+    // bind/open/read must reach AddProxyNode before it advertises success.
+    const int status = manager->RunOnLoop([&](uv_loop_t* loop) -> int {
+        int rc = channel.local.OpenLocal(loop, m_is_producer, info.udp_client_idle_ms);
+        if (rc == 0) {
+            uint64_t fd = 0;
+            rc = PocoSocketTransfer::ExtractAndRelease(*info.hole_socket, fd);
+            if (rc == 0) {
+                info.hole_socket = nullptr;
+                rc = channel.tunnel.OpenTunnel(loop, static_cast<uv_os_sock_t>(fd), info.udp_handshake);
             }
         }
-
-        if (encrypt_worker) {
-            session_info->SetEncryptWorker(encrypt_worker);
-            session_info->AddWorker(encrypt_worker, encrypt_worker->GetWorkerManager());
-            err = Worker::Link(encrypt_worker, udp_worker);
-            if (err) {
-                LOG_ERROR("ProxyManager::CreateUdp2UdpProxyForProducer Link fail");
-                err = -1;
-                break;
-            }
-            back_worker = encrypt_worker;
+        if (rc == 0) {
+            rc = channel.local.StartReceiving();
         }
-
-        err = Worker::Link(first_front_worker, back_worker);
-        if (err) {
-            LOG_ERROR("ProxyManager::CreateUdp2UdpProxyForProducer Link fail");
-            err = -1;
-            break;
+        if (rc == 0) {
+            rc = channel.tunnel.StartReceiving();
         }
-
-        udp_worker->InitUvHandleByAddr(GetProxyNodeAddr());
-        LOG_DEBUG("ProxyManager::CreateUdp2UdpProxyForProducer InitUvHandleByAddr "
-                  << ", udp_worker:" << udp_worker << ", first_front_worker:" << first_front_worker
-                  << ", proxy_node_addr:" << GetProxyNodeAddr().toString() << ", this:" << this);
-    } while (0);
-    if (err) {
-        delete client;
-        client = nullptr;
-        if (udp_worker) {
-            delete udp_worker;
-            udp_worker = nullptr;
+        if (rc != 0) {
+            channel.local.CloseSocket();
+            channel.tunnel.CloseSocket();
         }
-        if (encrypt_worker) {
-            delete encrypt_worker;
-            encrypt_worker = nullptr;
-        }
+        return rc;
+    });
+    if (status != 0) {
+        LOG_ERROR("Cannot start UDP proxy on " << m_proxy_node_addr.toString() << ": " << uv_strerror(status));
+        return status;
     }
-    return session_info;
+    m_udp_channel   = std::move(pending);
+    m_hole_worker   = &channel.tunnel;
+    m_listen_worker = m_is_producer ? nullptr : &channel.local;
+    std::lock_guard<std::mutex> lock(m_life_cycle_mutex);
+    m_proxy_node_life_cycle = LIFE_RUNNING;
+    return 0;
 }
 
-SessionInfo* ProxyNode::CreateUdp2UdpProxyForConsumer(Worker* first_back_worker)
+void ProxyNode::CloseDirectUdp()
 {
-    SessionInfo*                session_info = nullptr;
+    if (!m_udp_channel) {
+        return;
+    }
+    const int status = m_udp_channel->manager->RunOnLoop([this](uv_loop_t*) {
+        m_udp_channel->tunnel.CloseSocket();
+        m_udp_channel->local.CloseSocket();
+        return 0;
+    });
+    if (status != 0) {
+        LOG_ERROR("UDP worker loop stopped before channel shutdown: " << uv_strerror(status));
+    }
+    m_hole_worker = nullptr;
+    m_listen_worker = nullptr;
+    m_udp_channel.reset();
     std::lock_guard<std::mutex> lock(m_life_cycle_mutex);
-    if (m_proxy_node_life_cycle >= LIFE_STOP) {
-        LOG_ERROR("ProxyManager::CreateUdp2UdpProxyForConsumer fail "
-                  << ", m_proxy_node_life_cycle:" << m_proxy_node_life_cycle << ", this:" << this);
-        return session_info;
-    }
-    int32_t err = 0;
-    LOG_INFO("ProxyManager::CreateUdp2UdpProxyForConsumer "
-             << ", local_target_addr:" << GetProxyNodeAddr().toString() << ", first_back_worker:" << first_back_worker
-             << ", m_encrypt_type:" << m_encrypt_type << ", this:" << this);
-    if (first_back_worker == nullptr) {
-        LOG_ERROR("ProxyManager::CreateUdp2UdpProxyForConsumer "
-                  << ", first_back_worker:" << first_back_worker << ", is nullprt"
-                  << ", this:" << this);
-        err = -1;
-        return session_info;
-    }
-    std::string session_uid = m_proxy_manager->GenerateSessionUid();
-    session_info            = new SessionInfo(this, session_uid, first_back_worker, nullptr);
-
-    Worker*            reliable_back_worker = nullptr;
-    Worker*            encrypt_worker       = nullptr;
-    Worker*            front_worker         = nullptr;
-    int32_t            encrypt_type         = GetEncryptType();
-    int32_t            reliable_type        = GetReliableType();
-    std::list<Worker*> worker_list;
-    do {
-        // TODO reliable_type worker
-        if (reliable_type >= 0) {
-            if (reliable_type == 0) {
-                poco_assert(false);
-            }
-        } else {
-            front_worker = GetHoleWorker();
-        }
-
-        if (encrypt_type != -1) {
-            // TODO: encrypt
-            // .....
-            if (encrypt_type == 0) {
-                encrypt_worker              = new CryptoWorker();
-                err                         = encrypt_worker->Init(GetNextWorkerManager(), session_info);
-                CryptoWorker* crypto_worker = (CryptoWorker*)encrypt_worker;
-                crypto_worker->SetCryptorSeedMy(m_cryptor_seed_my);
-                crypto_worker->SetCryptorSeedPeer(m_cryptor_seed_peer);
-                std::string temp_public_key = "temp_public_key";
-                crypto_worker->SetPeerPublicKey(temp_public_key);
-            }
-            if (err) {
-                LOG_ERROR("ProxyNode::CreateUdp2UdpProxyForConsumer Init encrypt_worker failed "
-                          << ", encrypt_worker:" << encrypt_worker << ", this:" << this);
-                break;
-            }
-        }
-        if (encrypt_worker) {
-            session_info->m_encrypt_worker = encrypt_worker;
-            worker_list.push_back(encrypt_worker);
-            err = Worker::Link(front_worker, encrypt_worker);
-            if (err) {
-                LOG_ERROR("ProxyNode::CreateUdp2UdpProxyForConsumer Worker::Link failed "
-                          << ", front_worker:" << front_worker << ", front_worker_name:" << front_worker->GetName()
-                          << ", encrypt_worker:" << encrypt_worker
-                          << ", encrypt_worker_name:" << encrypt_worker->GetName() << ", this:" << this);
-                break;
-            }
-            // encrypt_worker->SetCanWrite(front_worker,true);
-            front_worker = encrypt_worker;
-        }
-
-        err = Worker::Link(front_worker, first_back_worker);
-        if (err) {
-            LOG_ERROR("ProxyNode::CreateUdp2UdpProxyForConsumer Worker::Link failed "
-                      << ", front_worker:" << front_worker << ", first_back_worker:" << first_back_worker
-                      << ", first_back_worker_name:" << first_back_worker->GetName() << ", this:" << this);
-            break;
-        }
-        first_back_worker->SetCanWrite(front_worker, true);
-    } while (0);
-    if (err) {
-        LOG_ERROR("ProxyNode::CreateUdp2UdpProxyForConsumer fail delete "
-                  << ", session_info:" << session_info << ", session_uid:" << session_info->GetSessionUid()
-                  << ", this:" << this);
-        if (reliable_back_worker) {
-            delete reliable_back_worker;
-            reliable_back_worker = nullptr;
-        }
-        if (encrypt_worker) {
-            delete encrypt_worker;
-            encrypt_worker = nullptr;
-        }
-        if (session_info) {
-            delete session_info;
-            session_info = nullptr;
-        }
-    } else {
-        Worker* temp_worker = nullptr;
-        for (auto it = worker_list.begin(); it != worker_list.end(); ++it) {
-            temp_worker = *it;
-            session_info->AddWorker(temp_worker, temp_worker->GetWorkerManager());
-        }
-        if (reliable_back_worker) {
-            poco_assert(false);
-        }
-    }
-
-    return session_info;
+    m_proxy_node_life_cycle = LIFE_CLOSED;
 }
 
 void ProxyNode::ReportFormalWorkerClosed(Worker* worker)
@@ -839,8 +745,6 @@ std::string ProxyInfo::ToString() const
         << "remote_proxy_port: " << remote_proxy_port << ", "
         << "encrypt_type: " << encrypt_type << ", "
         << "reliable_type: " << reliable_type << ", "
-        << "cryptor_seed_my: " << cryptor_seed_my << ", "
-        << "cryptor_seed_peer: " << cryptor_seed_peer << ", "
         << "is_producer: " << (is_producer ? "true" : "false") << ", "
         << "listen_ipv4: " << (listen_ipv4 ? "true" : "false") << ", "
         << "listen_ipv6: " << (listen_ipv6 ? "true" : "false");

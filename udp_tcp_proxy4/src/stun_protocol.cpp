@@ -306,8 +306,7 @@ int32_t stun::BingdingResp::ParseResp(uint8_t* data, int32_t len)
         offset += 2;
         if (type != stun::BIND_RESPONSE_MSG)
         {
-            std::cout << "ParseResp type != stun::BIND_RESPONSE_MSG" << std::endl;
-            break;
+            return EC_INVAL;
         }
 
         resp_type = (stun::MsgType)type;
@@ -402,7 +401,11 @@ int32_t stun::BingdingResp::ParseResp(uint8_t* data, int32_t len)
                 }
             }
 
-            offset += attr_len;
+            // Attribute lengths exclude padding to the next 32-bit boundary.
+            offset += (attr_len + 3) & ~3;
+            if (offset > len) {
+                return EC_INVAL;
+            }
         }
 
     } while (0);

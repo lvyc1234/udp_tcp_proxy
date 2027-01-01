@@ -26,7 +26,7 @@ class WorkerManager;
 class Worker;
 struct ProxyManagerUvAsyncEventInfo;
 
-class ProxyManager: public AsyncSetHandle<ProxyManagerUvAsyncEventInfo>, public TimerUv
+class ProxyManager: public AsyncSetHandle<ProxyManagerUvAsyncEventInfo>
 {
 public:
     enum EventType
@@ -93,17 +93,13 @@ public:
     std::string GenerateSessionUid();
 
 private:
-    void         Start();
+    int32_t      Start();
     void         OnAsync(uv_async_t* handle);
-    void         Loop();
     ProxyNode*   AddProxyForProducer(ProxyInfo* producer_proxy_info);
     ProxyNode*   AddProxyForConsumer(ProxyInfo* consumer_proxy_info);
     virtual void OnTime(uv_timer_t* handle, int64_t now_time) override;
 
 private:
-    bool        m_uv_loop_running = false;
-    uv_loop_t   m_uv_loop;
-    std::thread m_thread;
     std::unordered_map<std::string, ProxyNode*>
                m_producer_proxys[ProxyNode::PROXYTYPE_COUNT]; // key: proxy_local_addr_str
     std::mutex m_producer_proxys_mutex[ProxyNode::PROXYTYPE_COUNT];
@@ -123,7 +119,7 @@ private:
     int32_t                                    m_default_recv_buffer_size = KB * 256;
     uint64_t                                   m_next_session_id_index    = 1;
     std::mutex                                 m_next_session_id_index_mutex;
-    std::map<int64_t, ProxyNode*>              m_wait_delete_proxy_nodes;
+    std::multimap<int64_t, ProxyNode*>         m_wait_delete_proxy_nodes;
     std::mutex                                 m_wait_delete_proxy_nodes_mutex;
 };
 

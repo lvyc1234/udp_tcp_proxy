@@ -1,3 +1,5 @@
+#include <memory>
+
 #include "proxy_manager.h"
 #include "ikcp.h"
 #include "logger.h"
@@ -7,7 +9,25 @@
 
 ProxyManager::ProxyManager() {}
 
-ProxyManager::~ProxyManager() {}
+ProxyManager::~ProxyManager()
+{
+    // Finish queued deletions before draining the maps. UDP destructors still
+    // need their worker loops to close sockets and cancel outstanding sends.
+    StopLoop();
+    for (auto& item: m_producer_proxys[ProxyNode::UDP_UDP]) {
+        delete item.second;
+    }
+    for (auto& item: m_consumer_proxys[ProxyNode::UDP_UDP]) {
+        delete item.second;
+    }
+    for (auto& item: m_wait_delete_proxy_nodes) {
+        delete item.second;
+    }
+    while (!m_worker_managers.empty()) {
+        delete m_worker_managers.front();
+        m_worker_managers.pop();
+    }
+}
 
 // log malloc
 static void* my_log_ikcp_malloc(size_t size)
@@ -28,39 +48,35 @@ static void my_log_ikcp_free(void* ptr)
 
 int32_t ProxyManager::Init(int32_t thread_index)
 {
-    //{
-    //    ikcp_allocator(my_log_ikcp_malloc, my_log_ikcp_free);
-    //}
-    AddAsyncWorkerManager(thread_index);
-    Start();
-    return 0;
+    int32_t err = AddAsyncWorkerManager(thread_index);
+    return err ? err : Start();
 }
 
 int32_t ProxyManager::Init(std::vector<int32_t> thread_index_vec)
 {
-    for (auto& thread_index: thread_index_vec) {
-        AddAsyncWorkerManager(thread_index);
+    if (thread_index_vec.empty()) {
+        return UV_EINVAL;
     }
-    return 0;
+    for (auto thread_index: thread_index_vec) {
+        int32_t err = AddAsyncWorkerManager(thread_index);
+        if (err) {
+            return err;
+        }
+    }
+    return Start();
 }
 
 int32_t ProxyManager::AddAsyncWorkerManager(int32_t thread_index)
 {
-    int32_t err = 0;
-    if (thread_index < -1) {
-        err = -1;
-        return err;
-    }
-
-    std::lock_guard<std::mutex> lock(m_worker_managers_mutex);
-    WorkerManager*              worker_manager = new WorkerManager(this);
-    err                                        = worker_manager->Init(thread_index);
+    auto worker = std::make_unique<WorkerManager>(this);
+    int32_t err = worker->Init(thread_index);
     if (err) {
         return err;
     }
-    worker_manager->Start();
-    m_worker_managers.push(worker_manager);
-    return err;
+    std::lock_guard<std::mutex> lock(m_worker_managers_mutex);
+    m_worker_managers.push(worker.get());
+    worker.release();
+    return 0;
 }
 
 ProxyNode* ProxyManager::AddProxyNode(ProxyInfo* proxy_info)
@@ -68,6 +84,10 @@ ProxyNode* ProxyManager::AddProxyNode(ProxyInfo* proxy_info)
     ProxyNode* proxy_node = nullptr;
     if (proxy_info == nullptr) {
         LOG_ERROR("ProxyManager::AddProxyNode failed, proxy_info is nullptr");
+        return nullptr;
+    }
+    if (proxy_info->proxy_type < 0 || proxy_info->proxy_type >= ProxyNode::PROXYTYPE_COUNT) {
+        LOG_ERROR("ProxyManager::AddProxyNode failed, invalid proxy type");
         return nullptr;
     }
     if (proxy_info->hole_socket == nullptr) {
@@ -158,15 +178,13 @@ std::string ProxyManager::GenerateSessionUid()
     return session_id;
 }
 
-void ProxyManager::Start()
+int32_t ProxyManager::Start()
 {
-    if (m_uv_loop_running) {
-        return;
+    int err = StartLoop(this, 1000, 3000);
+    if (!err) {
+        ThreadUtil::setThreadName(m_thread, "ProxyManager");
     }
-    LOG_INFO("ProxyManager::Start this:" << this);
-    m_uv_loop_running = true;
-    m_thread          = std::thread(&ProxyManager::Loop, this);
-    ThreadUtil::setThreadName(m_thread, "ProxyManager");
+    return err;
 }
 
 void ProxyManager::OnAsync(uv_async_t* handle)
@@ -205,135 +223,107 @@ void ProxyManager::OnAsync(uv_async_t* handle)
     }
 }
 
-void ProxyManager::Loop()
-{
-    LOG_INFO("ProxyManager::Loop begin "
-             << ", m_uv_loop_running:" << m_uv_loop_running << ", this:" << this);
-
-    uv_loop_init(&m_uv_loop);
-    m_uv_loop.data = this;
-    StartTimerUv(&m_uv_loop, 1000, 1000 * 3);
-    InitUvAsyncEvent(&m_uv_loop);
-    LOG_INFO("ProxyManager::Loop InitUvAsyncEvent finish "
-             << ", &m_uv_loop:" << &m_uv_loop << ", m_uv_loop_running:" << m_uv_loop_running << ", this:" << this);
-
-    m_uv_loop_running = true;
-    uv_run(&m_uv_loop, UV_RUN_DEFAULT);
-    LOG_INFO("ProxyManager::Loop end "
-             << ", this:" << this);
-}
-
 ProxyNode* ProxyManager::AddProxyForProducer(ProxyInfo* producer_proxy_info)
 {
-    ProxyNode*           proxy_node = nullptr;
-    int32_t              err        = 0;
     Poco::Net::IPAddress ipaddr;
     if (!Poco::Net::IPAddress::tryParse(producer_proxy_info->proxy_local_ip, ipaddr)) {
         LOG_ERROR("ProxyManager::AddProxyForProducer failed proxy_local_ip invalid ip format");
-        return proxy_node;
+        return nullptr;
     }
     if (producer_proxy_info->proxy_local_port < 0 || producer_proxy_info->proxy_local_port > 65535) {
         LOG_ERROR("ProxyManager::AddProxyForProducer failed proxy_local_port invalid port format");
-        return proxy_node;
+        return nullptr;
     }
     if (!Poco::Net::IPAddress::tryParse(producer_proxy_info->remote_proxy_ip, ipaddr)) {
         LOG_ERROR("ProxyManager::AddProxyForProducer failed remote_proxy_ip invalid ip format");
-        return proxy_node;
+        return nullptr;
     }
     if (producer_proxy_info->remote_proxy_port < 0 || producer_proxy_info->remote_proxy_port > 65535) {
         LOG_ERROR("ProxyManager::AddProxyForProducer failed remote_proxy_port invalid port format");
-        return proxy_node;
+        return nullptr;
     }
 
     Poco::Net::SocketAddress proxy_local_addr(producer_proxy_info->proxy_local_ip,
                                               producer_proxy_info->proxy_local_port);
     std::string              proxy_local_addr_str = proxy_local_addr.toString();
-    proxy_node                                    = new ProxyNode(this);
+    auto                     proxy_node           = std::make_unique<ProxyNode>(this);
     {
         std::lock_guard<std::mutex> lock(m_producer_proxys_mutex[producer_proxy_info->proxy_type]);
         auto                        it = m_producer_proxys[producer_proxy_info->proxy_type].find(proxy_local_addr_str);
         if (it != m_producer_proxys[producer_proxy_info->proxy_type].end()) {
             LOG_ERROR("ProxyManager::AddProxyForProducer failed proxy_local_addr already exist proxy_local_addr_str:"
                       << proxy_local_addr_str);
-            delete proxy_node;
-            proxy_node = nullptr;
-            return proxy_node;
+            return nullptr;
         }
-        err = proxy_node->Init(producer_proxy_info);
+        int32_t err = proxy_node->Init(producer_proxy_info);
         if (err) {
             LOG_ERROR("ProxyManager::AddProxyForProducer failed proxy_node init fail err:" << err);
-            delete proxy_node;
-            proxy_node = nullptr;
-            return proxy_node;
+            return nullptr;
         }
-        m_producer_proxys[producer_proxy_info->proxy_type].emplace(proxy_local_addr_str, proxy_node);
+        m_producer_proxys[producer_proxy_info->proxy_type].emplace(proxy_local_addr_str, proxy_node.get());
     }
 
-    return proxy_node;
+    return proxy_node.release();
 }
 
 ProxyNode* ProxyManager::AddProxyForConsumer(ProxyInfo* consumer_proxy_info)
 {
-    ProxyNode*           proxy_node = nullptr;
-    int32_t              err        = 0;
     Poco::Net::IPAddress ipaddr;
     if (!Poco::Net::IPAddress::tryParse(consumer_proxy_info->proxy_local_ip, ipaddr)) {
         LOG_ERROR("ProxyManager::AddProxyForConsumer failed proxy_local_ip invalid ip format");
-        return proxy_node;
+        return nullptr;
     }
     if (consumer_proxy_info->proxy_local_port < 0 || consumer_proxy_info->proxy_local_port > 65535) {
         LOG_ERROR("ProxyManager::AddProxyForConsumer failed proxy_local_port invalid port format");
-        return proxy_node;
+        return nullptr;
     }
     if (!Poco::Net::IPAddress::tryParse(consumer_proxy_info->remote_proxy_ip, ipaddr)) {
         LOG_ERROR("ProxyManager::AddProxyForConsumer failed remote_proxy_ip invalid ip format");
-        return proxy_node;
+        return nullptr;
     }
     if (consumer_proxy_info->remote_proxy_port < 0 || consumer_proxy_info->remote_proxy_port > 65535) {
         LOG_ERROR("ProxyManager::AddProxyForConsumer failed remote_proxy_port invalid port format");
-        return proxy_node;
+        return nullptr;
     }
 
     Poco::Net::SocketAddress proxy_local_addr(consumer_proxy_info->proxy_local_ip,
                                               consumer_proxy_info->proxy_local_port);
     std::string              proxy_local_addr_str = proxy_local_addr.toString();
-    proxy_node                                    = new ProxyNode(this);
+    auto                     proxy_node           = std::make_unique<ProxyNode>(this);
     {
         std::lock_guard<std::mutex> lock(m_consumer_proxys_mutex[consumer_proxy_info->proxy_type]);
         auto                        it = m_consumer_proxys[consumer_proxy_info->proxy_type].find(proxy_local_addr_str);
         if (it != m_consumer_proxys[consumer_proxy_info->proxy_type].end()) {
             LOG_ERROR("ProxyManager::AddProxyForConsumer failed proxy_local_addr already exist proxy_local_addr_str:"
                       << proxy_local_addr_str);
-            delete proxy_node;
-            proxy_node = nullptr;
-            return proxy_node;
+            return nullptr;
         }
-        err = proxy_node->Init(consumer_proxy_info);
+        int32_t err = proxy_node->Init(consumer_proxy_info);
         if (err) {
             LOG_ERROR("ProxyManager::AddProxyForConsumer failed proxy_node init fail err:" << err);
-            delete proxy_node;
-            proxy_node = nullptr;
-            return proxy_node;
+            return nullptr;
         }
-        m_consumer_proxys[consumer_proxy_info->proxy_type].emplace(proxy_local_addr_str, proxy_node);
+        m_consumer_proxys[consumer_proxy_info->proxy_type].emplace(proxy_local_addr_str, proxy_node.get());
     }
 
-    return proxy_node;
+    return proxy_node.release();
 }
 
 void ProxyManager::OnTime(uv_timer_t* handle, int64_t now_time)
 {
-    std::lock_guard<std::mutex> lock(m_wait_delete_proxy_nodes_mutex);
-    for (auto it = m_wait_delete_proxy_nodes.begin(); it != m_wait_delete_proxy_nodes.end();) {
-        int64_t    remove_time = it->first;
-        ProxyNode* proxy_node  = it->second;
-        if (remove_time < now_time) {
-            break;
+    // A node may wait for an I/O loop during destruction. Do not hold the
+    // retirement queue lock while that loop could be retiring another node.
+    for (;;) {
+        ProxyNode* node;
+        {
+            std::lock_guard<std::mutex> lock(m_wait_delete_proxy_nodes_mutex);
+            auto it = m_wait_delete_proxy_nodes.begin();
+            if (it == m_wait_delete_proxy_nodes.end() || it->first > now_time) {
+                break;
+            }
+            node = it->second;
+            m_wait_delete_proxy_nodes.erase(it);
         }
-        std::string proxy_node_addr_str = proxy_node->GetProxyNodeAddr().toString();
-        delete proxy_node;
-        m_wait_delete_proxy_nodes.erase(it++);
-        LOG_INFO("ProxyManager::OnTime delete "
-                 << ", proxy_node:" << proxy_node << ", proxy_node_addr_str:" << proxy_node_addr_str);
+        delete node;
     }
 }

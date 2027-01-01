@@ -27,27 +27,17 @@ using Poco::Net::IPAddress;
 using Poco::Net::Socket;
 using Poco::Net::SocketAddress;
 
-PocoUdpServer::PocoUdpServer() : m_thread("PocoUdpServer"), m_stop(true)
+PocoUdpServer::PocoUdpServer() :
+  m_owned_socket(std::make_unique<DatagramSocket>()), m_socket(m_owned_socket.get())
 {
-    m_socket = new Poco::Net::DatagramSocket();
     m_socket->bind(SocketAddress("0.0.0.0", 0), false);
-    m_buffer_size = 65535;
-    m_buffer      = new char[m_buffer_size];
-    // m_thread.start(*this);
-    // m_ready.wait();
 }
 
-PocoUdpServer::PocoUdpServer(Poco::Net::DatagramSocket* socket) : m_thread("PocoUdpServer"), m_stop(true)
-{
-    m_socket      = socket;
-    m_buffer_size = 65535;
-    m_buffer      = new char[m_buffer_size];
-}
+PocoUdpServer::PocoUdpServer(Poco::Net::DatagramSocket* socket) : m_socket(socket) {}
 
 PocoUdpServer::~PocoUdpServer()
 {
-    m_stop = true;
-    m_thread.join();
+    stop();
 }
 
 Poco::UInt16 PocoUdpServer::port() const
@@ -76,32 +66,31 @@ int PocoUdpServer::send(const uint8_t* buffer, const int length, const std::stri
 
 void PocoUdpServer::run()
 {
-    LOG_INFO("PocoUdpServer::run Listening on: " << m_socket->address().toString());
+    SocketAddress sender;
     try {
+        LOG_INFO("PocoUdpServer::run Listening on: " << m_socket->address().toString());
         int32_t poll_blocking_time = m_blockingTime;
         if (poll_blocking_time == 0) {
             poll_blocking_time = 2;
         }
         Poco::Timespan span(poll_blocking_time * 1000);
         LOG_INFO("PocoUdpServer:run poll_blocking_time:" << poll_blocking_time);
-        int           n = 0;
-        SocketAddress sender;
         while (!m_stop) {
-            // m_ready.set();
-            if (m_socket->poll(span, Socket::SELECT_READ)) {
+            const bool readable = m_socket->poll(span, Socket::SELECT_READ);
+            if (m_stop) {
+                break;
+            }
+            if (readable) {
                 try {
-                    n = m_socket->receiveFrom(m_buffer, m_buffer_size, sender);
-                    // auto local = m_socket->address().toString();
-                    // std::string addr = sender.toString();
-                    if (n > 0 && m_recv_callback) {
-                        m_recv_callback(0, m_buffer, n, sender);
+                    const int n = m_socket->receiveFrom(m_buffer.get(), m_buffer_size, sender);
+                    if (!m_stop && n > 0 && m_recv_callback) {
+                        m_recv_callback(0, m_buffer.get(), n, sender);
                     }
-                    // n = m_socket->sendTo(m_buffer, n, sender);
                 } catch (Poco::TimeoutException&) {
                     // 超时异常处理
                     // std::cout << "Receive operation timed out" << std::endl;
-                    if (m_recv_callback) {
-                        m_recv_callback(0, m_buffer, 0, sender);
+                    if (!m_stop && m_recv_callback) {
+                        m_recv_callback(0, m_buffer.get(), 0, sender);
                     }
                 } catch (Poco::Net::ConnectionResetException& exc) {
 #ifdef _WIN32
@@ -110,7 +99,11 @@ void PocoUdpServer::run()
                     int err = errno;
 #endif
                     LOG_ERROR("PocoUdpServer: " << exc.displayText() << ", ConnectionResetException err:" << err);
+                    // Advance the timeout state even when each send gets an ICMP error.
                     Poco::Thread::sleep(static_cast<long>(span.totalMilliseconds()));
+                    if (!m_stop && m_recv_callback) {
+                        m_recv_callback(0, m_buffer.get(), 0, sender);
+                    }
                     continue;
 
                 } catch (Poco::Exception& exc) {
@@ -120,18 +113,21 @@ void PocoUdpServer::run()
                     int err = errno;
 #endif
                     LOG_ERROR("PocoUdpServer: " << exc.displayText() << ", err:" << err);
-                    if (m_recv_callback) {
-                        m_recv_callback(err, m_buffer, 0, sender);
+                    if (!m_stop && m_recv_callback) {
+                        m_recv_callback(err, m_buffer.get(), 0, sender);
                     }
                 }
             } else if (m_blockingTime != 0 && m_recv_callback) {
-                m_recv_callback(0, m_buffer, 0, sender);
+                m_recv_callback(0, m_buffer.get(), 0, sender);
             }
         }
     } catch (Poco::Exception& ex) {
         LOG_ERROR("PocoUdpServer: " << ex.displayText());
-        int a = 0;
+        if (!m_stop && m_recv_callback) {
+            m_recv_callback(ex.code() ? ex.code() : -1, m_buffer.get(), 0, sender);
+        }
     }
+    m_stop = true;
 }
 
 SocketAddress PocoUdpServer::address() const
@@ -147,9 +143,40 @@ void PocoUdpServer::setBlockingTime(int32_t blocking_time)
 
 void PocoUdpServer::start()
 {
-    if (m_stop) {
-        m_stop = false;
+    if (Poco::Thread::current() == &m_thread) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_thread_mutex);
+    if (!m_stop) {
+        return;
+    }
+    joinReceiver();
+    m_stop = false;
+    try {
         m_thread.start(*this);
-        // m_ready.wait();
+        m_joinable = true;
+    } catch (...) {
+        m_stop = true;
+        throw;
+    }
+}
+
+void PocoUdpServer::stop()
+{
+    // The owner can be waiting in joinReceiver() while the callback requests a stop.
+    if (Poco::Thread::current() == &m_thread) {
+        m_stop = true;
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_thread_mutex);
+    m_stop = true;
+    joinReceiver();
+}
+
+void PocoUdpServer::joinReceiver()
+{
+    if (m_joinable) {
+        m_thread.join();
+        m_joinable = false;
     }
 }

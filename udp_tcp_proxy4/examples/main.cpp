@@ -1,6 +1,12 @@
+#include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <chrono>
+#include <csignal>
 #include <fstream>
 #include <iostream>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
@@ -89,8 +95,9 @@ struct AppConfig
     int         proxy_local_port = 0;
     std::string remote_proxy_ip;
     int         remote_proxy_port = 0;
+    int         udp_client_idle_ms = 60000;
 
-    // 可靠传输协议类型(目前仅支持kcp:0)
+    // UDP 直通使用 -1，TCP/KCP 使用 0
     int reliable_type = 0;
     // 加密传输类型(-1:不加密;0: X25519-ECDH秘钥协商 + XChaCha20-Poly1305-IETF版 加密)
     int encrypt_type = 0;
@@ -132,7 +139,36 @@ std::string GetAbsolutePath(const std::string& rel)
 #endif
 }
 
-// ================= 新增：读取 txt =================
+static std::string NormalizeIPv6(std::string addr)
+{
+    if (addr.empty()) {
+        return addr;
+    }
+    if (addr.size() > 2 && addr.front() == '[' && addr.back() == ']') {
+        addr = addr.substr(1, addr.size() - 2);
+    }
+    auto pos = addr.find('%');
+    if (pos != 0 && pos != std::string::npos) {
+        addr.erase(pos);
+    }
+    Poco::Net::IPAddress ip;
+    if (Poco::Net::IPAddress::tryParse(addr, ip) && ip.family() == Poco::Net::IPAddress::IPv6) {
+        return ip.toString();
+    }
+    return addr;
+}
+
+static int ParseConfigInt(const std::string& value)
+{
+    size_t end = 0;
+    int    n   = std::stoi(value, &end);
+    if (end != value.size()) {
+        throw std::invalid_argument("expected an integer");
+    }
+    return n;
+}
+
+// ================= 配置文件读取 txt =================
 bool LoadConfigFromTxt(const std::string& path, AppConfig& cfg)
 {
     bool          res = true;
@@ -159,17 +195,21 @@ bool LoadConfigFromTxt(const std::string& path, AppConfig& cfg)
         std::string val = TrimString(clean_line.substr(pos + 1));
 
         // 空值跳过（避免转换int时出错）
-        if (val.empty()) {
+        if (val.empty() && key != "udp_client_idle_ms") {
             continue;
         }
 
         try { // 增加异常捕获，避免非法数值导致程序崩溃
+            if ((key == "is_producer" || key == "use_ipv6" || key == "custom_agreed_key_gen")
+                && val != "0" && val != "1") {
+                throw std::invalid_argument("expected 0 or 1");
+            }
             if (key == "is_producer")
                 cfg.is_producer = (val == "1");
             else if (key == "pair_key")
                 cfg.pair_key = val;
             else if (key == "local_hole_port")
-                cfg.local_hole_port = std::stoi(val);
+                cfg.local_hole_port = ParseConfigInt(val);
             else if (key == "use_ipv6")
                 cfg.use_ipv6 = (val == "1");
             else if (key == "ipv6_addr_my")
@@ -181,15 +221,20 @@ bool LoadConfigFromTxt(const std::string& path, AppConfig& cfg)
             else if (key == "proxy_local_ip")
                 cfg.proxy_local_ip = val;
             else if (key == "proxy_local_port")
-                cfg.proxy_local_port = std::stoi(val);
+                cfg.proxy_local_port = ParseConfigInt(val);
             else if (key == "remote_proxy_ip")
                 cfg.remote_proxy_ip = val;
             else if (key == "remote_proxy_port")
-                cfg.remote_proxy_port = std::stoi(val);
-            else if (key == "reliable_type")
-                cfg.reliable_type = std::stoi(val);
+                cfg.remote_proxy_port = ParseConfigInt(val);
+            else if (key == "udp_client_idle_ms") {
+                cfg.udp_client_idle_ms = ParseConfigInt(val);
+                if (cfg.udp_client_idle_ms <= 0) {
+                    throw std::invalid_argument("expected a positive number of milliseconds");
+                }
+            } else if (key == "reliable_type")
+                cfg.reliable_type = ParseConfigInt(val);
             else if (key == "encrypt_type")
-                cfg.encrypt_type = std::stoi(val);
+                cfg.encrypt_type = ParseConfigInt(val);
             else if (key == "custom_agreed_key_gen")
                 cfg.custom_agreed_key_gen = (val == "1");
             else if (key == "cryptor_seed_my")
@@ -205,25 +250,10 @@ bool LoadConfigFromTxt(const std::string& path, AppConfig& cfg)
             res = false;
             break;
         }
-        if (cfg.use_ipv6 && !cfg.ipv6_addr_peer.empty()) {
-            // 去掉中括号
-            if (cfg.ipv6_addr_peer.front() == '[' && cfg.ipv6_addr_peer.back() == ']') {
-                cfg.ipv6_addr_peer = cfg.ipv6_addr_peer.substr(1, cfg.ipv6_addr_peer.size() - 2);
-            }
-            if (cfg.ipv6_addr_my.front() == '[' && cfg.ipv6_addr_my.back() == ']') {
-                cfg.ipv6_addr_my = cfg.ipv6_addr_my.substr(1, cfg.ipv6_addr_my.size() - 2);
-            }
-
-            // 去掉 %en0 等后缀
-            auto pos = cfg.ipv6_addr_peer.find('%');
-            if (pos != std::string::npos) {
-                cfg.ipv6_addr_peer = cfg.ipv6_addr_peer.substr(0, pos);
-            }
-            pos = cfg.ipv6_addr_my.find('%');
-            if (pos != std::string::npos) {
-                cfg.ipv6_addr_my = cfg.ipv6_addr_my.substr(0, pos);
-            }
-        }
+    }
+    if (cfg.use_ipv6) {
+        cfg.ipv6_addr_my   = NormalizeIPv6(cfg.ipv6_addr_my);
+        cfg.ipv6_addr_peer = NormalizeIPv6(cfg.ipv6_addr_peer);
     }
     file.close();
     return res;
@@ -728,82 +758,124 @@ int start_tcp2kcp2udp(int args, char* argv[])
     return 0;
 }
 
-int start_udp2udp(int args, char* argv[])
+static bool ValidateUdpConfig(const AppConfig& cfg)
 {
-#if defined(_WIN32)
-    SetConsoleCtrlHandler(ConsoleHandler, TRUE);
-#endif
-
-    // ---------- 启动参数判断 ----------
-    AppConfig cfg;
-    if (args >= 2 && std::string(argv[1]).find(".txt") != std::string::npos) {
-        cfg.is_test = false;
-        if (!LoadConfigFromTxt(argv[1], cfg)) {
-            return 1;
+    if (cfg.pair_key.empty()) {
+        std::cerr << "Set pair_key or use pair_key=not for manual pairing." << std::endl;
+        return false;
+    }
+    if (cfg.reliable_type != -1) {
+        std::cerr << "UDP mode requires reliable_type=-1 (KCP is not implemented for UDP)." << std::endl;
+        return false;
+    }
+    if (cfg.encrypt_type != -1 && cfg.encrypt_type != 0) {
+        std::cerr << "UDP mode supports encrypt_type=-1 or 0." << std::endl;
+        return false;
+    }
+    if (cfg.encrypt_type == 0
+        && (!cfg.custom_agreed_key_gen || cfg.cryptor_seed_my.empty() || cfg.cryptor_seed_peer.empty())) {
+        std::cerr << "UDP encrypt_type=0 requires custom_agreed_key_gen=1 and nonempty cryptor_seed_my and "
+                     "cryptor_seed_peer."
+                  << std::endl;
+        return false;
+    }
+    if (cfg.local_hole_port < 0 || cfg.local_hole_port > 65535) {
+        std::cerr << "local_hole_port must be between 0 and 65535." << std::endl;
+        return false;
+    }
+    if (cfg.proxy_local_port <= 0 || cfg.proxy_local_port > 65535 || cfg.remote_proxy_port <= 0
+        || cfg.remote_proxy_port > 65535) {
+        std::cerr << "proxy_local_port and remote_proxy_port must be between 1 and 65535." << std::endl;
+        return false;
+    }
+    Poco::Net::IPAddress addr;
+    if (!Poco::Net::IPAddress::tryParse(cfg.proxy_local_ip, addr)
+        || !Poco::Net::IPAddress::tryParse(cfg.remote_proxy_ip, addr)) {
+        std::cerr << "proxy_local_ip and remote_proxy_ip must be valid IP addresses." << std::endl;
+        return false;
+    }
+    if (cfg.use_ipv6) {
+        if (cfg.ipv6_addr_my.empty() && cfg.ipv6_addr_api.empty()) {
+            std::cerr << "Set ipv6_addr_my or ipv6_addr_api for IPv6." << std::endl;
+            return false;
+        }
+        if (!cfg.ipv6_addr_my.empty() && !PocoIpUtils::isIpv6Addr(cfg.ipv6_addr_my)) {
+            std::cerr << "Invalid ipv6_addr_my." << std::endl;
+            return false;
         }
     } else {
-        std::ifstream file("./config.txt");
-        if (file.is_open()) {
-            file.close();
-            cfg.is_test = false;
-            if (!LoadConfigFromTxt("./config.txt", cfg)) {
+        auto pos = cfg.stun_addr.find(':');
+        if (pos == std::string::npos || pos == 0 || !PocoIpUtils::isValidPort(cfg.stun_addr.substr(pos + 1))
+            || std::stoi(cfg.stun_addr.substr(pos + 1)) == 0) {
+            std::cerr << "Set stun_addr to host:port for IPv4." << std::endl;
+            return false;
+        }
+    }
+    return true;
+}
+
+static std::atomic<bool> udp_stop_requested{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
+
+static void RequestUdpStop(int)
+{
+    udp_stop_requested.store(true, std::memory_order_relaxed);
+}
+
+int start_udp2udp(int args, char* argv[])
+{
+    AppConfig cfg;
+    cfg.reliable_type = -1;
+    struct stat info;
+    if (args >= 2 || stat("./config.txt", &info) == 0) {
+        cfg.is_test = false;
+        if (!LoadConfigFromTxt(args >= 2 ? argv[1] : "./config.txt", cfg) || !ValidateUdpConfig(cfg)) {
+            return 1;
+        }
+    }
+
+    const bool  IS_TEST         = cfg.is_test;
+    bool        is_producer     = cfg.is_producer;
+    const bool  use_ipv6        = cfg.use_ipv6;
+    std::string pair_key        = IS_TEST ? "proxy_pair_key" : cfg.pair_key;
+    int         local_hole_port = cfg.local_hole_port;
+    int         reliable_type   = cfg.reliable_type;
+    int         encrypt_type    = IS_TEST ? -1 : cfg.encrypt_type;
+    Poco::Net::SocketAddress stun_addr;
+    if (!IS_TEST && !use_ipv6) {
+        try {
+            stun_addr = Poco::Net::SocketAddress(Poco::Net::SocketAddress::IPv4, cfg.stun_addr);
+        } catch (const Poco::Exception& e) {
+            std::cerr << "Invalid stun_addr: " << e.displayText() << std::endl;
+            return 1;
+        }
+    }
+
+    if (use_ipv6) {
+        if (cfg.ipv6_addr_my.empty()) {
+            std::string resp_msg;
+            int         res_code = PocoHttpReq::Get(cfg.ipv6_addr_api, resp_msg);
+            cfg.ipv6_addr_my     = NormalizeIPv6(TrimString(resp_msg));
+            if (res_code != 200 || !PocoIpUtils::isPublicIPv6(cfg.ipv6_addr_my)) {
+                std::cerr << "Failed to obtain a public IPv6 address from ipv6_addr_api (status " << res_code
+                          << "). Set ipv6_addr_my manually." << std::endl;
                 return 1;
             }
-            return false;
-        } else {
-            cfg.is_test = true;
+        }
+        bool local = cfg.ipv6_addr_my == "::1";
+        for (const auto& addr: PocoIpUtils::getIPv6Addresses()) {
+            if (NormalizeIPv6(addr) == cfg.ipv6_addr_my) {
+                local = true;
+                break;
+            }
+        }
+        if (!local) {
+            std::cerr << "ipv6_addr_my not in local ipv6 list: " << cfg.ipv6_addr_my << std::endl;
+            return 1;
         }
     }
-    //{
-    //    cfg.is_test = false;
-    //    if (!LoadConfigFromTxt("../config/61-config.txt", cfg)) {
-    //        return 1;
-    //    }
-    //}
 
-    bool IS_TEST = cfg.is_test;
-    if (IS_TEST) {
-        std::cout << "IS_TEST\n";
-    }
-    // 是否为生产者
-    bool        is_producer     = IS_TEST ? true : cfg.is_producer;
-    bool        use_ipv6        = IS_TEST ? false : cfg.use_ipv6;
-    std::string ipv6_addr_api   = IS_TEST ? "http://api-ipv6.ip.sb/ip" : cfg.stun_addr;
-    std::string pair_key        = IS_TEST ? "proxy_pair_key" : cfg.pair_key;
-    int         local_hole_port = IS_TEST ? 0 : cfg.local_hole_port;
-    int         reliable_type   = IS_TEST ? 0 : cfg.reliable_type;
-    int         encrypt_type    = IS_TEST ? 0 : cfg.encrypt_type;
-
-    std::string stun_addr_str = IS_TEST ? "111.206.174.3:3478" : cfg.stun_addr;
-    // std::string stun_addr   = IS_TEST ? "49.12.125.53:3478" : cfg.stun_addr;
-    // std::string stun_addr   = IS_TEST ? "195.208.107.1383:3478" : cfg.stun_addr;
-    // std::string stun_addr   = IS_TEST ? "195.208.107.138:3478" : cfg.stun_addr;
-    // std::string stun_addr   = IS_TEST ? "10.8.16.142:3478" : cfg.stun_addr;
-    // std::string stun_addr   = IS_TEST ? "192.168.255.133:3478" : cfg.stun_addr;
-
-    // std::cout << Poco::Net::IPAddress::wildcard().toString() << std::endl;
-    // return 0;
-    bool                     have_public_ipv6 = false;
-    std::vector<std::string> all_addr         = PocoIpUtils::getAllIPAddresses();
-    for (auto& addr: all_addr) {
-        if (PocoIpUtils::isPublicIPv6(addr)) {
-            std::cout << "public IPv6 address:" << addr << std::endl;
-            have_public_ipv6 = true;
-        }
-    }
-    if (!have_public_ipv6) {
-        std::cout << "local no found public IPv6 address\n";
-    }
-    std::vector<std::string> ipv6_list = PocoIpUtils::getIPv6Addresses();
-    std::set<std::string>    ipv6_set;
-    for (auto addr: ipv6_list) {
-        auto pos = addr.find('%');
-        if (pos != std::string::npos) {
-            addr = addr.substr(0, pos);
-        }
-        ipv6_set.insert(addr);
-    }
-
+#if defined(_WIN32)
     //// 创建服务器 socket 触发windows防火墙弹窗
     int trigger_firewall_port       = 35790;
     int trigger_firewall_port_range = 100;
@@ -811,9 +883,9 @@ int start_udp2udp(int args, char* argv[])
     // trigger_firewall_port_range     = 2;
     std::string trigger_firewall_ip;
     if (use_ipv6) {
-        trigger_firewall_ip = "::";
+        trigger_firewall_ip = cfg.ipv6_addr_my == "::1" ? "::1" : "::";
     } else {
-        trigger_firewall_ip = "0.0.0.0";
+        trigger_firewall_ip = IS_TEST ? "127.0.0.1" : "0.0.0.0";
     }
     Poco::Net::ServerSocket trigger_firewall_socket;
     for (int i = 0; i < trigger_firewall_port_range; i++) {
@@ -837,28 +909,19 @@ int start_udp2udp(int args, char* argv[])
         }
     }
 
-    std::string log_path = "..\\log\\";
-    log_path             = GetLogPath();
-    LogLevel log_file_lev;
-    log_file_lev = TRACE_LOG_LEVEL;
-    log_file_lev = INFO_LOG_LEVEL;
-    log_file_lev = DEBUG_LOG_LEVEL;
+#endif
+
+    const std::string log_path = GetLogPath();
+    const auto log_file_lev = DEBUG_LOG_LEVEL;
     log4cplus::Initializer initializer;
     std::string            input;
 
-    std::cout << "Hello World!\n";
-    std::cout << "stun_addr_str:" << stun_addr_str << "\n";
-    // test();
-
     if (IS_TEST) {
-        use_ipv6 = false;
-        std::cout << "Enter server or client (client:0,server:1): ";
-        std::getline(std::cin, input);
-        if (input == "0") {
-            is_producer = false;
-        } else {
-            is_producer = true;
+        std::cout << "IS_TEST (loopback only)\nEnter server or client (client:0,server:1): ";
+        if (!std::getline(std::cin, input) || (input != "0" && input != "1")) {
+            return 1;
         }
+        is_producer = input == "1";
     }
 
     if (!is_producer) {
@@ -867,161 +930,42 @@ int start_udp2udp(int args, char* argv[])
         LogHelper::Init(&LogHelper::ProxyLogger, (log_path + "udp2udp_proxy_1.log"), (GB), 1);
     }
     LogHelper::SetLogLevel(&LogHelper::ProxyLogger, log_file_lev);
-    LOG_INFO("Hello World!" << std::string("!"));
 
-    if (use_ipv6) {
-        if (cfg.ipv6_addr_my.empty()) {
-            int32_t     res_code = 0;
-            std::string resp_msg;
-            res_code = PocoHttpReq::Get(ipv6_addr_api, resp_msg);
-            resp_msg.erase(
-                std::remove_if(resp_msg.begin(), resp_msg.end(), [](char c) { return c == '\n' || c == '\r'; }),
-                resp_msg.end());
-            if (res_code == 200) {
-                if (!PocoIpUtils::isPublicIPv6(resp_msg)) {
-                    LOG_ERROR("can not get ipv6 addr from "
-                              << ipv6_addr_api << ", you need manually fill in config.txt resp_msg:" << resp_msg);
-                    return 0;
-                }
-                cfg.ipv6_addr_my = resp_msg;
-                std::cout << "priority use ipv6:" << resp_msg << "\n";
-                LOG_INFO("priority use ipv6:" << resp_msg);
-            } else {
-                std::cout << "res_code:" << std::to_string(res_code) << "\n";
-                LOG_ERROR("res_code:" << res_code);
-                return 0;
+    const int udp_bind_port = IS_TEST ? (is_producer ? PRODUCER_PORT : CONSUME_PORT) : local_hole_port;
+    const std::string bind_ip = use_ipv6 ? cfg.ipv6_addr_my : (IS_TEST ? "127.0.0.1" : "0.0.0.0");
+    Poco::Net::DatagramSocket socket;
+    socket.bind(Poco::Net::SocketAddress(bind_ip, udp_bind_port), false);
+    socket.setReceiveBufferSize(4 * 1024 * 1024);
+    Poco::Net::SocketAddress local_hole_addr = socket.address();
+    std::cerr << "local addr:" << local_hole_addr.toString() << std::endl;
+    LOG_INFO("local addr:" << local_hole_addr.toString());
+
+    if (!use_ipv6 && !IS_TEST) {
+        StunClient stun(&socket);
+        bool mapped = false;
+        for (int attempt = 0; attempt < 3 && !mapped; ++attempt) {
+            stun.Start(stun_addr.host().toString(), stun_addr.port());
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+            while (!stun.isFinished() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
-        } else {
-            if (!PocoIpUtils::isIpv6Addr(cfg.ipv6_addr_my)) {
-                std::cout << "ipv6_addr_my is invail ipv6_addr_my:" << cfg.ipv6_addr_my << "\n";
-                LOG_ERROR("ipv6_addr_my is invail ipv6_addr_my:" << cfg.ipv6_addr_my);
-                return 0;
+            if (!stun.isFinished() || stun.getNatType() >= UDP_BLOCKED) {
+                std::cerr << "STUN attempt " << attempt + 1 << " failed" << std::endl;
+                continue;
             }
+            local_hole_addr = Poco::Net::SocketAddress(stun.getPublicAddr());
+            mapped = local_hole_addr.port() != 0;
+            std::cout << "local_hole_addr_str:" << local_hole_addr.toString()
+                      << ", nat_type:" << stun.getNatType() << std::endl;
         }
-    }
-
-    int udp_bind_port = 0;
-
-    Poco::Net::DatagramSocket* socket = nullptr;
-
-    std::string local_hole_addr_str;
-    std::string local_hole_ip;
-    int32_t     loacl_hole_port = 0;
-
-    if (IS_TEST) {
-        std::string temp_local_ip;
-        uint16_t    temp_local_port = 0;
-        if (is_producer) {
-            temp_local_port = PRODUCER_PORT;
-        } else {
-            temp_local_port = CONSUME_PORT;
-        }
-        if (use_ipv6) {
-            temp_local_ip = "";
-        } else {
-            temp_local_ip = LOCAL_IP;
-        }
-        local_hole_addr_str = temp_local_ip + ":" + std::to_string(temp_local_port);
-        local_hole_ip       = temp_local_ip;
-        loacl_hole_port     = temp_local_port;
-        udp_bind_port       = loacl_hole_port;
-    } else {
-        udp_bind_port = local_hole_port;
-    }
-
-    if (use_ipv6) {
-        if (socket) {
-            socket->close();
-            delete socket;
-            socket = nullptr;
-        }
-        if (ipv6_set.count(cfg.ipv6_addr_my) == 0) {
-            std::cerr << "ipv6_addr_my not in local ipv6 list, ipv6_addr_my:" << cfg.ipv6_addr_my << std::endl;
-            LOG_INFO("ipv6_addr_my not in local ipv6 list, ipv6_addr_my:" << cfg.ipv6_addr_my);
+        if (!mapped) {
+            std::cerr << "STUN failed after 3 attempts" << std::endl;
             return 1;
         }
-        socket = new Poco::Net::DatagramSocket();
-        try {
-            // 绑定 IPv6 通配地址（相当于 “任意网卡、任意 IPv6 地址”）
-            // socket->bind(Poco::Net::SocketAddress("::", udp_bind_port), false);
-            socket->bind(Poco::Net::SocketAddress(cfg.ipv6_addr_my, udp_bind_port), false);
-            std::cerr << "bind local ipv6 udp port :" << socket->address().port() << std::endl;
-            LOG_INFO("bind local ipv6 udp port:" << socket->address().port());
-        } catch (Poco::Exception& exc) {
-            std::cerr << "socket bind ipv6 fail, exception: " << exc.displayText() << std::endl;
-            return 1;
-        }
-        // 设置接收缓冲区大小
-        int bufsize = 4 * 1024 * 1024; // 4MB
-        socket->setReceiveBufferSize(bufsize);
-        local_hole_ip   = socket->address().host().toString();
-        loacl_hole_port = socket->address().port();
-        std::cerr << "local addr:" << socket->address().toString() << std::endl;
-        LOG_INFO("local addr:" << socket->address().toString());
     }
 
-    if (!use_ipv6) {
-        socket = new Poco::Net::DatagramSocket();
-        try {
-            // socket->bind(Poco::Net::SocketAddress("0.0.0.0", 0), false);
-            socket->bind(Poco::Net::SocketAddress("0.0.0.0", udp_bind_port), false);
-            std::cerr << "bind local ipv4 udp port :" << socket->address().port() << std::endl;
-            LOG_INFO("bind local ipv4 udp port:" << socket->address().port());
-        } catch (Poco::Exception& exc) {
-            std::cerr << "socket bind ipv4 fail, exception: " << exc.displayText() << std::endl;
-            return 1;
-        }
-        int bufsize = 4 * 1024 * 1024; // 4MB
-        socket->setReceiveBufferSize(bufsize);
-
-        if (!IS_TEST) {
-            int32_t    nat_type = UNKNOWN_NAT;
-            StunClient stun1(socket);
-            int        stun_cont = 3;
-            for (int i = 0; i < stun_cont; i++) {
-                Poco::Net::SocketAddress stun_addr(stun_addr_str);
-                stun1.Start(stun_addr.host().toString(), stun_addr.port());
-                while (stun1.isFinished() == false) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-                }
-
-                if (stun1.getNatType() < UDP_BLOCKED) {
-                    nat_type            = stun1.getNatType();
-                    local_hole_addr_str = stun1.getPublicAddr();
-                    size_t pos          = local_hole_addr_str.find(':');
-                    if (pos != std::string::npos) {
-                        local_hole_ip        = local_hole_addr_str.substr(0, pos);
-                        std::string port_str = local_hole_addr_str.substr(pos + 1);
-                        try {
-                            loacl_hole_port = std::stoi(port_str);
-                        } catch (...) {
-                            std::cerr << "Invalid port:" << port_str << " number, nat_type:" << nat_type << std::endl;
-                            return 1;
-                        }
-                    } else {
-                        std::cerr << "Invalid local_hole_addr_str:" << local_hole_addr_str
-                                  << " format! Use IP:port, nat_type:" << nat_type << std::endl;
-                        return 1;
-                    }
-                    break;
-                }
-                nat_type = stun1.getNatType();
-                std::cerr << "stun fail nat_type:" << nat_type << ", continue stun" << std::endl;
-            }
-            nat_type = stun1.getNatType();
-            if (nat_type >= UDP_BLOCKED) {
-                std::cerr << "stun fail count:" << stun_cont << ", exit" << std::endl;
-                return -1;
-            }
-
-            std::cout << "local_hole_addr_str:" << local_hole_addr_str << ", nat_type:" << nat_type << std::endl;
-        }
-    }
-
-    Poco::Net::SocketAddress local_hole_addr = Poco::Net::SocketAddress(local_hole_ip, loacl_hole_port);
-    local_hole_addr_str                      = local_hole_addr.toString();
-
-    ProxyInfo proxy_info(ProxyNode::ProxyType::UDP_UDP, is_producer, socket);
+    ProxyInfo proxy_info(ProxyNode::ProxyType::UDP_UDP, is_producer, &socket);
+    proxy_info.udp_client_idle_ms  = cfg.udp_client_idle_ms;
     proxy_info.local_hole_addr_str = local_hole_addr.toString();
     proxy_info.reliable_type       = reliable_type;
     proxy_info.encrypt_type        = encrypt_type;
@@ -1030,17 +974,10 @@ int start_udp2udp(int args, char* argv[])
         proxy_info.cryptor_seed_peer = cfg.cryptor_seed_peer;
     }
     if (IS_TEST) {
-        if (is_producer) {
-            proxy_info.proxy_local_ip    = "127.0.0.1";
-            proxy_info.proxy_local_port  = 8081;
-            proxy_info.remote_proxy_ip   = REMOTE_IP;
-            proxy_info.remote_proxy_port = 4567;
-        } else {
-            proxy_info.proxy_local_ip    = "0.0.0.0";
-            proxy_info.proxy_local_port  = 4567;
-            proxy_info.remote_proxy_ip   = REMOTE_IP;
-            proxy_info.remote_proxy_port = 8081;
-        }
+        proxy_info.proxy_local_ip    = "127.0.0.1";
+        proxy_info.proxy_local_port  = is_producer ? 8081 : 4567;
+        proxy_info.remote_proxy_ip   = "127.0.0.1";
+        proxy_info.remote_proxy_port = is_producer ? 4567 : 8081;
     } else {
         proxy_info.proxy_local_ip    = cfg.proxy_local_ip;
         proxy_info.proxy_local_port  = cfg.proxy_local_port;
@@ -1073,36 +1010,28 @@ int start_udp2udp(int args, char* argv[])
     std::string remote_hole_ip;
     int         remote_hole_port = 0;
     if (IS_TEST) {
-        std::string temp_local_ip;
-        uint16_t    temp_local_port = 0;
-        std::string temp_remote_ip;
-        uint16_t    temp_remote_port = 0;
-        if (is_producer) {
-            temp_local_port  = PRODUCER_PORT;
-            temp_remote_port = CONSUME_PORT;
-        } else {
-            temp_local_port  = CONSUME_PORT;
-            temp_remote_port = PRODUCER_PORT;
-        }
-        if (use_ipv6) {
-            temp_local_ip  = "";
-            temp_remote_ip = "";
-        } else {
-            temp_local_ip  = LOCAL_IP;
-            temp_remote_ip = LOCAL_IP;
-        }
-        local_hole_addr_str = temp_local_ip + ":" + std::to_string(temp_local_port);
-        remote_hole_ip      = temp_remote_ip;
-        remote_hole_port    = temp_remote_port;
+        remote_hole_ip   = "127.0.0.1";
+        remote_hole_port = is_producer ? CONSUME_PORT : PRODUCER_PORT;
     } else {
         if (pair_key != "not") {
 
             std::string remote_proxy_info_str_crypt_hex;
             std::cout << "Enter remote environment information ciphertext: ";
-            std::getline(std::cin, remote_proxy_info_str_crypt_hex);
+            if (!std::getline(std::cin, remote_proxy_info_str_crypt_hex) || remote_proxy_info_str_crypt_hex.empty()) {
+                std::cerr << "Missing remote pairing information." << std::endl;
+                return 1;
+            }
             std::string remote_proxy_info_str_crypt = CryptoUtil::HexString2Bytes(remote_proxy_info_str_crypt_hex);
+            if (remote_proxy_info_str_crypt.size() <= CryptoUtil::AEAD_OVERHEAD) {
+                std::cerr << "Incomplete remote pairing information." << std::endl;
+                return 1;
+            }
             std::string remote_proxy_info_str =
                 CryptoUtil::Decrypt(CryptoUtil::GenerateDeterministicHash(pair_key), remote_proxy_info_str_crypt);
+            if (remote_proxy_info_str.empty()) {
+                std::cerr << "Cannot read pairing information. Check pair_key and the copied text." << std::endl;
+                return 1;
+            }
             ProxyInfo   remote_proxy_info = ProxyInfo::Decode(remote_proxy_info_str);
             std::string pair_info         = proxy_info.IsPair(remote_proxy_info);
             if (!pair_info.empty()) {
@@ -1157,38 +1086,47 @@ int start_udp2udp(int args, char* argv[])
         }
     }
 
-    if (local_hole_addr_str.empty()) {
-        std::cerr << "local_hole_addr_str is empty!" << std::endl;
-        LOG_INFO("local_hole_addr_str is empty!");
+    if (!use_ipv6 && !PocoIpUtils::isIpv4Addr(remote_hole_ip)) {
+        std::cerr << "An IPv4 peer address is required." << std::endl;
+        return 1;
+    }
+    if (remote_hole_port <= 0 || remote_hole_port > 65535) {
+        std::cerr << "A remote UDP port between 1 and 65535 is required." << std::endl;
         return 1;
     }
 
-    socket->setBlocking(false);
-    socket->setSendBufferSize(1024 * 1024 * 2);
-    socket->setReceiveBufferSize(1024 * 1024 * 2);
-    std::cerr << "socket getBlocking:" << socket->getBlocking() << std::endl;
-    UdpHole udp_hole(socket, remote_hole_ip, remote_hole_port);
-    udp_hole.SetBlock();
+    socket.setBlocking(false);
+    socket.setSendBufferSize(1024 * 1024 * 2);
+    socket.setReceiveBufferSize(1024 * 1024 * 2);
+    std::cerr << "socket getBlocking:" << socket.getBlocking() << std::endl;
+    {
+        UdpHole udp_hole(&socket, remote_hole_ip, remote_hole_port);
+        udp_hole.SetBlock();
 
-    Poco::Net::DatagramSocket tmp;
-    Poco::Net::SocketAddress  remote_hole_addr = Poco::Net::SocketAddress(remote_hole_ip, remote_hole_port);
-    tmp.connect(remote_hole_addr);
-    std::string from_addr = tmp.address().host().toString();
-    tmp.close();
-    std::cerr << "will send hole msg from:" << from_addr << ", to:" << remote_hole_addr.toString() << std::endl;
-    LOG_INFO("will send hole msg from:" << from_addr << ", to:" << remote_hole_addr.toString());
+        Poco::Net::DatagramSocket tmp;
+        Poco::Net::SocketAddress  remote_hole_addr = Poco::Net::SocketAddress(remote_hole_ip, remote_hole_port);
+        tmp.connect(remote_hole_addr);
+        std::string from_addr = tmp.address().host().toString();
+        tmp.close();
+        std::cerr << "will send hole msg from:" << from_addr << ", to:" << remote_hole_addr.toString() << std::endl;
+        LOG_INFO("will send hole msg from:" << from_addr << ", to:" << remote_hole_addr.toString());
 
-    proxy_info.remote_hole_addr_str = remote_hole_addr.toString();
+        proxy_info.remote_hole_addr_str = remote_hole_addr.toString();
 
-    std::cerr << "waiting hole......" << std::endl;
-    LOG_INFO("waiting hole......");
-    int32_t hole_state = udp_hole.Star();
-    if (hole_state != UdpHole::CONNECTD) {
-        std::cerr << "hole fail hole_state:" << udp_hole.HoleStateToString() << std::endl;
-        return 1;
+        std::cerr << "waiting hole......" << std::endl;
+        LOG_INFO("waiting hole......");
+        int32_t hole_state = udp_hole.Star();
+        if (hole_state != UdpHole::CONNECTD) {
+            std::cerr << "hole fail hole_state:" << udp_hole.HoleStateToString() << std::endl;
+            return 1;
+        }
+        proxy_info.udp_handshake = udp_hole.GetPeerHandshake();
     }
     std::cerr << "hole success!" << std::endl;
     LOG_INFO("hole success!");
+
+    std::signal(SIGINT, RequestUdpStop);
+    std::signal(SIGTERM, RequestUdpStop);
 
     int32_t max_thread_count = Poco::Environment::processorCount();
     int32_t cpu_begin_index  = 0;
@@ -1196,13 +1134,15 @@ int start_udp2udp(int args, char* argv[])
         cpu_begin_index += max_thread_count / 2;
     }
     ProxyManager proxy_manager;
-    proxy_manager.Init(cpu_begin_index++);
-    proxy_manager.AddAsyncWorkerManager(++cpu_begin_index % max_thread_count);
-    proxy_manager.AddAsyncWorkerManager(++cpu_begin_index % max_thread_count);
-    proxy_manager.AddAsyncWorkerManager(++cpu_begin_index % max_thread_count);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    proxy_manager.AddProxyNode(&proxy_info);
+    if (proxy_manager.Init(cpu_begin_index) != 0) {
+        std::cerr << "ProxyManager initialization failed" << std::endl;
+        return 1;
+    }
+    if (!proxy_manager.AddProxyNode(&proxy_info)) {
+        std::cerr << "AddProxyNode failed" << std::endl;
+        LOG_ERROR("AddProxyNode failed");
+        return 1;
+    }
 
     if (is_producer) {
         std::cerr << "AddProxyNode success peer can visit you addr:" << proxy_info.proxy_local_ip << ":"
@@ -1220,8 +1160,8 @@ int start_udp2udp(int args, char* argv[])
                  << std::to_string(proxy_info.remote_proxy_port));
     }
 
-    while (true) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    while (!udp_stop_requested.load(std::memory_order_relaxed)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 
     return 0;
@@ -1229,9 +1169,12 @@ int start_udp2udp(int args, char* argv[])
 
 int main(int args, char* argv[])
 {
-    int err = 0;
-    // err     = start_tcp2kcp2udp(args, argv);
-    err = start_udp2udp(args, argv);
-    system("pause");
-    return err;
+    try {
+        return start_udp2udp(args, argv);
+    } catch (const Poco::Exception& e) {
+        std::cerr << "UDP proxy error: " << e.displayText() << std::endl;
+    } catch (const std::exception& e) {
+        std::cerr << "UDP proxy error: " << e.what() << std::endl;
+    }
+    return 1;
 }

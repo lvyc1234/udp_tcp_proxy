@@ -2,12 +2,14 @@
 #define __POCO_UDP_SERVER_H__
 
 
+#include <atomic>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include "Poco/Net/Net.h"
 #include "Poco/Net/DatagramSocket.h"
 #include "Poco/Net/SocketAddress.h"
 #include "Poco/Thread.h"
-#include "Poco/Event.h"
 
 
 class PocoUdpServer : public Poco::Runnable
@@ -18,8 +20,7 @@ public:
 	/// Creates the PocoUdpServer.
 
 	PocoUdpServer(Poco::Net::DatagramSocket* socket);
-	/// Creates the PocoUdpServer and binds it to
-	/// the given address.
+	/// Borrows the supplied socket. Its owner must outlive this server.
 
 	~PocoUdpServer();
 	/// Destroys the PocoUdpServer.
@@ -35,7 +36,8 @@ public:
 	void setBlockingTime(int32_t blocking_time);
 
 	void start();
-	void stop() { m_stop = true; };
+	void stop();
+	/// Requests a stop in the callback. Outside the callback, also waits for exit.
 
 
 	int send(const uint8_t* buffer, const int length, const Poco::Net::SocketAddress& remote);
@@ -49,15 +51,19 @@ public:
 	void setCallback(PocoUdpServerRecvCallback callback) { m_recv_callback = callback; };
 
 private:
-	Poco::Net::DatagramSocket* m_socket = nullptr;
-	Poco::Thread m_thread;
-	Poco::Event  m_ready;
-	std::atomic<bool> m_stop;
+	void joinReceiver();
+
+	std::unique_ptr<Poco::Net::DatagramSocket> m_owned_socket;
+	Poco::Net::DatagramSocket* m_socket;
+	Poco::Thread m_thread{"PocoUdpServer"};
+	std::mutex m_thread_mutex;
+	bool m_joinable = false;
+	std::atomic<bool> m_stop{true};
 	PocoUdpServerRecvCallback m_recv_callback = nullptr;
 	// ms
 	int32_t m_blockingTime = 0;
-	char* m_buffer = nullptr;
-	int32_t m_buffer_size = 0;
+	static constexpr int32_t m_buffer_size = 65535;
+	std::unique_ptr<char[]> m_buffer = std::make_unique<char[]>(m_buffer_size);
 };
 
 #endif // __POCO_UDP_SERVER_H__

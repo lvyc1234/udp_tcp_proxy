@@ -4,8 +4,9 @@
 #include "poco_udp_server.h"
 #include "stun_protocol.h"
 #include <Poco/Timer.h>
+#include <atomic>
 #include <functional>
-#include <list>
+#include <memory>
 
 #include <stdint.h>
 
@@ -49,7 +50,7 @@ public:
     int                send(char* buffer, int length, const std::string& remote_addr);
     int32_t            getNatType() { return m_nat_type; }
     const std::string& getPublicAddr() { return m_public_addr; }
-    bool               isFinished() { return m_finished; }
+    bool               isFinished() { return m_finished.load(); }
 
     //	static uint64_t getMonotonicTimeNs()
     //	{
@@ -72,19 +73,17 @@ public:
     //	}
 
 private:
-    void                       onTime();
-    void                       Notify();
-    int32_t                    SendBingdingReq(stun::BingdingReq& req, int32_t next_step);
-    bool                       m_is_running = false;
-    StunCallback               m_callback   = nullptr;
-    stun::Task*                m_stun_task  = nullptr;
-    PocoUdpServer*             m_udp_server = nullptr;
-    std::list<uint16_t>        m_mapped_ports;
-    Poco::Net::SocketAddress   m_local_addr;
-    std::string                m_public_addr;
-    Poco::Net::DatagramSocket* m_socket   = nullptr;
-    int32_t                    m_nat_type = UNKNOWN_NAT;
-    bool                       m_finished = false;
+    void    onTime();
+    void    Notify();
+    int32_t SendBingdingReq(stun::BingdingReq& req, int32_t next_step);
+
+    StunCallback                m_callback = nullptr;
+    std::unique_ptr<stun::Task> m_stun_task;
+    Poco::Net::SocketAddress    m_local_addr;
+    std::string                 m_public_addr;
+    int32_t                     m_nat_type = UNKNOWN_NAT;
+    std::atomic<bool>           m_finished{false};
+    PocoUdpServer               m_udp_server;
 };
 
 #endif // __STUN_CLIENT_H__

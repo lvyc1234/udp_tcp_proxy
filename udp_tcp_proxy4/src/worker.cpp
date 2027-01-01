@@ -565,8 +565,21 @@ void Worker::TcpReadEventCb(uv_stream_t* stream, ssize_t nread, const uv_buf_t* 
 void Worker::UdpReadEventCb(uv_udp_t* handle, ssize_t nread, const uv_buf_t* buf, const struct sockaddr* addr,
                             unsigned flags)
 {
-    Worker*  worker        = reinterpret_cast<Worker*>(handle->data);
+    if (!handle->data) {
+        return;
+    }
+    Worker* worker = reinterpret_cast<Worker*>(handle->data);
+    if (!buf || !buf->base) {
+        // A failed Windows zero-byte read can stop receiving before libuv
+        // asks for a buffer. Do not put a null buffer into the message pool.
+        if (nread < 0) {
+            MsgInfo error(worker, nullptr, static_cast<int32_t>(nread), 0);
+            worker->OnRead(&error);
+        }
+        return;
+    }
     MsgInfo* msg_info      = worker->m_read_msg_pool->GetEmptyMsg(buf->base, nread, true);
+    msg_info->events       = flags;
     msg_info->owner        = worker;
     msg_info->user_data    = handle;
     msg_info->max_size     = worker->m_read_msg_pool->GetDefaultBufferSize();

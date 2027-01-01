@@ -16,20 +16,22 @@ ipv6_addr_peer=[fd42:1234:5678::2]
 proxy_local_ip=0.0.0.0
 proxy_local_port=4567
 
+# 客户端空闲超时（正整数，单位毫秒）。超时后可由新客户端接入，默认 60000。
+udp_client_idle_ms=60000
+
 # 对端代理
 remote_proxy_ip=127.0.0.1
 remote_proxy_port=5201
 
-# 可靠传输协议类型(目前仅支持kcp:0)
+# UDP 直通模式使用 -1，暂不支持 KCP
 reliable_type=-1
 
 # 加密传输类型(-1:不加密;0: X25519-ECDH秘钥协商 + XChaCha20-Poly1305-IETF版 加密)
 encrypt_type=0
 
-# 是否双方约定秘钥种子进行秘钥生成(0:否;1:是;仅当encrypt_type为0时有用;若启用双方秘钥必须填写在配置文件且完全相同，支持中文)
+# UDP 加密时设为 1。将示例种子替换为私有值，本端的 my 对应另一端的 peer。
 custom_agreed_key_gen=1
 cryptor_seed_my=example-consumer-seed
 cryptor_seed_peer=example-producer-seed
 
-# nat探测服务器地址
-stun_addr=49.12.125.53:3478
+# IPv6 模式不使用 STUN。

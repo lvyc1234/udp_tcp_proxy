@@ -1,6 +1,8 @@
 #ifndef __CRYPTO_WORKER_H__
 #define __CRYPTO_WORKER_H__
 
+#include <vector>
+
 #include "session_info.h"
 #include "worker.h"
 
@@ -8,13 +10,14 @@ class CryptoWorker: public Worker
 {
 public:
     CryptoWorker();
-    ~CryptoWorker();
+    ~CryptoWorker() override = default;
 
     int32_t Init(WorkerManager* worker_manager, SessionInfo* session_info) override;
 
     const std::string& GetMyPublicKey() const { return m_public_key; }
 
-    void SetPeerPublicKey(const std::string& peer_public_key);
+    // With both agreed seeds configured, no peer public key is needed.
+    bool SetPeerPublicKey(const std::string& peer_public_key = {});
 
     int32_t InputDataFromFront(const uint8_t* buffer, int32_t len) override;
     int32_t InputDataFromBack(const uint8_t* buffer, int32_t len) override;
@@ -40,13 +43,10 @@ public:
 public:
     constexpr static int32_t KEY_LEN = 32;
 
-protected:
-    uint8_t* m_encrypt_buffer       = nullptr;
-    int32_t  m_encrypt_once_max_len = 0;
-    uint8_t* m_decrypt_buffer       = nullptr;
-    int32_t  m_decrypt_once_max_len = 0;
-
 private:
+    std::vector<uint8_t> m_encrypt_buffer;
+    std::vector<uint8_t> m_decrypt_buffer;
+
     std::string m_public_key;
     std::string m_secret_key;
     std::string m_peer_public_key;

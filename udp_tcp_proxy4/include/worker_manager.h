@@ -15,7 +15,7 @@ class ProxyManager;
 class Worker;
 struct UvAsyncEventInfo;
 
-class WorkerManager: public AsyncSetHandle<UvAsyncEventInfo>, public TimerUv
+class WorkerManager: public AsyncSetHandle<UvAsyncEventInfo>
 {
 public:
     enum EventType
@@ -42,7 +42,7 @@ public:
     ~WorkerManager();
 
     int32_t Init(int32_t thread_index = -1);
-    void    Start();
+    int32_t Start();
 
     int32_t GetThreadIndex() const { return m_thread_index; }
 
@@ -86,14 +86,10 @@ public:
 private:
     void OnTime(uv_timer_t* handle, int64_t now_time);
     void OnAsync(uv_async_t* handle);
-    void Loop();
 
 private:
     ProxyManager*               m_proxy_manager = nullptr;
     int32_t                     m_thread_index  = -1;
-    std::thread                 m_thread;
-    uv_loop_t                   m_uv_loop;
-    bool                        m_uv_loop_running = false;
     std::unordered_set<Worker*> m_timer_workers;
     std::mutex                  m_timer_workers_mutex;
 };

@@ -2,6 +2,7 @@
 #define __PROXY_NODE_H__
 
 #include <iomanip>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <sstream>
@@ -61,6 +62,9 @@ public:
 
     int32_t GetSessionSize()
     {
+        if (m_proxy_type == UDP_UDP) {
+            return GetProxyNodeLifeCycle() == LIFE_RUNNING ? 1 : 0;
+        }
         std::lock_guard<std::mutex> lock(m_sessions_mutex);
         return m_sessions.size();
     }
@@ -86,9 +90,6 @@ public:
     SessionInfo*   CreateTcp2Kcp2UdpProxyForProducer(Worker* first_front_worker);
     SessionInfo*   CreateTcp2Kcp2UdpProxyForConsumer(Worker* first_back_worker);
 
-    SessionInfo* CreateUdp2UdpProxyForProducer(Worker* first_front_worker);
-    SessionInfo* CreateUdp2UdpProxyForConsumer(Worker* first_back_worker);
-
     void ReportFormalWorkerClosed(Worker* worker);
 
     bool               GetListenIpv4() const { return m_listen_ipv4; }
@@ -98,6 +99,11 @@ public:
     std::string ToString();
 
 private:
+    struct UdpChannel;
+    std::unique_ptr<UdpChannel> m_udp_channel;
+    int32_t InitDirectUdp(ProxyInfo& info);
+    void    CloseDirectUdp();
+
     void    InitProxyType();
     int32_t InitAsProducer(ProxyInfo* proxy_info);
     int32_t InitAsConsumer(ProxyInfo* proxy_info);
@@ -148,6 +154,9 @@ struct ProxyInfo
     int32_t              reliable_type     = 0; // TODO:laster change
     std::string          cryptor_seed_my;
     std::string          cryptor_seed_peer;
+    // Local runtime state only. Neither field is part of the pairing string.
+    int32_t              udp_client_idle_ms = 60000;
+    std::string          udp_handshake;
     bool                 is_producer;
     bool                 listen_ipv4 = true;
     bool                 listen_ipv6 = true;

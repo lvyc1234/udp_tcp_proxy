@@ -3,11 +3,7 @@
 
 #include "Poco/Event.h"
 #include "Poco/Net/DatagramSocket.h"
-#include "Poco/Timer.h"
-// #include "Poco/Net/Net.h"
-// #include "Poco/Thread.h"
-// #include "Poco/Net/SocketAddress.h"
-// #include "Poco/Event.h"
+#include <atomic>
 #include "poco_udp_server.h"
 
 class UdpHole
@@ -23,6 +19,7 @@ public:
 
     int32_t     GetHoleState() { return m_hole_state; }
     std::string HoleStateToString();
+    std::string GetPeerHandshake() const; // Expected peer acknowledgement after Star() succeeds.
     static void TestCanConn(const std::string& ip, int32_t port);
 
 public:
@@ -39,20 +36,22 @@ public:
     };
 
 private:
-    int32_t                    Recv(int32_t err, char* buffer, int len, const Poco::Net::SocketAddress& remote);
-    void                       Stop();
-    Poco::Net::DatagramSocket* m_socket = nullptr;
-    Poco::Net::SocketAddress   m_remote_addr;
-    PocoUdpServer*             m_udp_server = nullptr;
-    Poco::Timer                m_timer;
-    int32_t                    m_max_hole_count = 20;
-    int32_t                    m_interval_time  = 1000;
-    HoleState                  m_hole_state     = CREATE;
-    std::string                m_hole_msg;
-    std::string                m_local_uuid;
-    std::string                m_remote_uuid;
-    bool                       m_running    = false;
-    Poco::Event*               m_stop_event = nullptr;
+    int32_t Recv(int32_t err, char* buffer, int len, const Poco::Net::SocketAddress& remote);
+    void    SendHole();
+    void    Stop();
+
+    Poco::Net::SocketAddress m_remote_addr;
+    int32_t                  m_max_hole_count       = 20;
+    int32_t                  m_remaining_hole_count = 0;
+    int32_t                  m_interval_time        = 1000;
+    std::atomic<HoleState>   m_hole_state{CREATE};
+    std::string              m_hole_msg;
+    std::string              m_local_uuid;
+    std::string              m_remote_uuid;
+    std::atomic<bool>        m_running{false};
+    bool                     m_blocking = false;
+    Poco::Event              m_stop_event;
+    PocoUdpServer            m_udp_server;
 };
 
 #endif // __UDP_HOLE_H__
