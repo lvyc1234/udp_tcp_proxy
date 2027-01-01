@@ -13,6 +13,25 @@ UDP 客户端 ⇄ 127.0.0.1:4567 ⇄ 代理 A  ←── UDP ──→  代理 B
 
 > **v0.1.0 是实验性源码版本。** [程序入口](udp_tcp_proxy4/examples/main.cpp) 当前调用 `start_udp2udp`。仓库包含 TCP/KCP 代码，尚未启用对应入口，单独更换配置文件无法切换模式。连接结束后可能有资源未及时释放，尚未复现或定位。
 
+## 主要功能
+
+| 功能 | 当前行为 |
+| --- | --- |
+| UDP 双向转发 | 访问端监听本地 UDP 端口，服务端把数据交给已有的 UDP 服务，响应沿原路返回。 |
+| IPv4 NAT 探测与打洞 | 通过 STUN 获取外部映射地址，判断 NAT 类型后尝试建立直连。STUN 服务器不转发应用流量，打洞失败时没有中继回退。 |
+| IPv6 直连 | 可在互通的局域网内使用两端的本地 IPv6 地址，应用侧仍可使用 IPv4 回环地址。 |
+| 两种配对方式 | 两端使用相同的 `pair_key` 交换配对密文，或设为 `not` 后手工输入对端的地址和端口。 |
+| 可选的数据加密 | `encrypt_type=-1` 表示明文，`0` 使用 libsodium 的 XChaCha20-Poly1305。首版测试加密时请配置双方约定的种子，详见下文。 |
+| 运行日志 | 两端分别记录地址探测、握手和会话状态。日志文件为 `udp2udp_proxy_0.log` 和 `udp2udp_proxy_1.log`，重启会清理同名旧日志。 |
+
+**一次测试请使用同一个客户端源端口。** [消费者收到第一条消息](udp_tcp_proxy4/src/udp_worker.cpp)后，会把监听套接字关联到该发送端。更换客户端或源端口后若收不到响应，可重新启动代理并配对。有关参数和工作过程，另见 [readme.txt](readme.txt)。
+
+## 获取程序
+
+在 [Releases](https://github.com/lvyc1234/udp_tcp_proxy/releases) 中选择与操作系统和 CPU 架构匹配的附件，解压后使用随包的 `config/`。预编译程序位于解压目录，执行下文命令时将程序路径 `./build/udp_tcp_proxy4` 换为 `./udp_tcp_proxy4`，Windows 使用 `.\udp_tcp_proxy4.exe`。
+
+以下构建命令适用于 `main`。使用 [v0.1.0 的原始源码包](https://github.com/lvyc1234/udp_tcp_proxy/blob/v0.1.0/README.md) 时，CMake 工程仍在首版的子目录中。
+
 ## 构建
 
 ### Linux x86-64
@@ -87,6 +106,8 @@ cp config/61-config.txt config/producer.local.txt
 ### 3. 验证服务
 
 在 A 上用目标服务的 UDP 客户端访问 `127.0.0.1:4567`。例如，若 B 上的 `127.0.0.1:5201` 是 UDP 回显服务，A 应收到原样返回的数据。打洞成功只说明两个代理建立了通道，收到目标服务的响应才能确认往返转发成功。
+
+Linux x86-64 版已在隔离的本地 IPv6 网络中通过双端回显测试。8、64、512、1024 和 1200 字节的五组 UDP 消息均逐字节一致。
 
 ## 其他模式与排查
 
