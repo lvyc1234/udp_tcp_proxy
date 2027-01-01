@@ -1,9 +1,12 @@
-编译方法
-1. 在../3rd目录运行脚本build_3rd4.sh
-2. 将生成的platform_arch_bits_buildtype(例如：android_arm64_debug、linux_amd64_debug、darwin_arm64_release)文件夹复制到udp_tcp_proxy4-cmake/third_party/lib目录下
-3. 在udp_tcp_proxy4-cmake/build目录下使用命令cmake -DCMAKE_BUILD_TYPE=Debug ..
-4. 然后make -j$(nproc)
-
+编译方法（以 Linux x86-64 Debug 为例，在仓库根目录执行）
+1. 编译依赖
+   (cd 3rd && bash build_3rd4.sh Debug)
+2. 把生成的库目录复制到 third_party/lib。其他平台请替换为实际生成的目录名。
+   mkdir -p third_party/lib
+   cp -R 3rd/linux_amd64_debug third_party/lib/
+3. 配置并编译主工程
+   cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+   cmake --build build --parallel
 
 编译注意事项
 ============

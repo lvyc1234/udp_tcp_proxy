@@ -6,8 +6,8 @@
 
 | 组件 | 在工程中的位置 | 许可 |
 | --- | --- | --- |
-| [KCP](https://github.com/skywind3000/kcp) | `udp_tcp_proxy4-cmake/third_party/kcp/ikcp.c` 和 `ikcp.h` | [MIT](LICENSES/KCP-MIT.txt)，Copyright (c) 2017 Lin Wei |
-| [POCO Net](https://github.com/pocoproject/poco) | `udp_tcp_proxy4-cmake/udp_tcp_proxy4/include/poco_udp_server.h` 与 `src/poco_udp_server.cpp` 中源于 POCO 的部分 | [Boost Software License 1.0](LICENSES/poco-LICENSE.txt) |
+| [KCP](https://github.com/skywind3000/kcp) | `third_party/kcp/ikcp.c` 和 `ikcp.h` | [MIT](LICENSES/KCP-MIT.txt)，Copyright (c) 2017 Lin Wei |
+| [POCO Net](https://github.com/pocoproject/poco) | `udp_tcp_proxy4/include/poco_udp_server.h` 与 `udp_tcp_proxy4/src/poco_udp_server.cpp` 中源于 POCO 的部分 | [Boost Software License 1.0](LICENSES/poco-LICENSE.txt) |
 
 POCO 的相关上游文件为 `Net/testsuite/src/UDPEchoServer.h` 和 `UDPEchoServer.cpp`。原版权声明如下。
 
@@ -15,7 +15,7 @@ POCO 的相关上游文件为 `Net/testsuite/src/UDPEchoServer.h` 和 `UDPEchoSe
 
 ## 随附的依赖
 
-[3rd](3rd) 保存构建脚本读取的四份依赖源码包。[third_party/include](udp_tcp_proxy4-cmake/third_party/include) 包含对应头文件和生成的配置头文件。
+[3rd](3rd) 保存构建脚本读取的四份依赖源码包。[third_party/include](third_party/include) 包含对应头文件和生成的配置头文件。
 
 | 依赖源码包 | 许可与附加声明 |
 | --- | --- |

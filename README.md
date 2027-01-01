@@ -11,7 +11,7 @@ UDP 客户端 ⇄ 127.0.0.1:4567 ⇄ 代理 A  ←── UDP ──→  代理 B
 
 图中 `4567` 是客户端访问的端口，`5201` 是目标服务的端口。`50000` 和 `50001` 用于两个代理之间的通信。IPv4 模式使用 STUN 探测外部映射地址并尝试 UDP 打洞。IPv6 模式可以在同一局域网内使用两端互通的本地地址。
 
-> **v0.1.0 是实验性源码版本。** [程序入口](udp_tcp_proxy4-cmake/udp_tcp_proxy4/examples/main.cpp) 当前调用 `start_udp2udp`。仓库包含 TCP/KCP 代码，尚未启用对应入口，单独更换配置文件无法切换模式。连接结束后可能有资源未及时释放，尚未复现或定位。
+> **v0.1.0 是实验性源码版本。** [程序入口](udp_tcp_proxy4/examples/main.cpp) 当前调用 `start_udp2udp`。仓库包含 TCP/KCP 代码，尚未启用对应入口，单独更换配置文件无法切换模式。连接结束后可能有资源未及时释放，尚未复现或定位。
 
 ## 构建
 
@@ -23,10 +23,9 @@ UDP 客户端 ⇄ 127.0.0.1:4567 ⇄ 代理 A  ←── UDP ──→  代理 B
 
 ```bash
 (cd 3rd && bash build_3rd4.sh Debug)
-mkdir -p udp_tcp_proxy4-cmake/third_party/lib
-cp -R 3rd/linux_amd64_debug udp_tcp_proxy4-cmake/third_party/lib/
+mkdir -p third_party/lib
+cp -R 3rd/linux_amd64_debug third_party/lib/
 
-cd udp_tcp_proxy4-cmake
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --parallel
 ```
@@ -35,17 +34,17 @@ cmake --build build --parallel
 
 ### 其他环境
 
-- **Windows** 可用 Visual Studio 2022 打开 [udp_tcp_proxy4.sln](udp_tcp_proxy4-cmake/udp_tcp_proxy4.sln)。设置 `OPENSSL_ROOT_DIR`，准备与所选配置匹配的静态库。x64 Debug 默认从 `third_party/lib/windows_amd64_debug` 读取，x64 Release 从 `third_party/lib/x64/Win/Release` 读取。
-- **Termux** 的依赖目录通常使用 `android_arm64_debug`。如果找不到 `__cxa_init_primary_exception` 等符号，请检查 libc++ 版本。原始编译笔记见 [readme.txt](readme.txt)。
+- **Windows** 可用 Visual Studio 2022 打开 [udp_tcp_proxy4.sln](udp_tcp_proxy4.sln)。设置 `OPENSSL_ROOT_DIR`，准备与所选配置匹配的静态库。x64 Debug 默认从 `third_party/lib/windows_amd64_debug` 读取，x64 Release 从 `third_party/lib/x64/Win/Release` 读取。
+- **Termux** 的依赖目录通常使用 `android_arm64_debug`。如果找不到 `__cxa_init_primary_exception` 等符号，请检查 libc++ 版本。编译笔记见 [readme.txt](readme.txt)。
 - **macOS** 的依赖脚本生成 `darwin_*` 目录，而 CMake 查找 `macos_*`。复制时请按 CMake 显示的 `LIB_DIR` 命名。
 
 ## 在局域网测试双端转发
 
-下面使用 [60-config.txt](udp_tcp_proxy4-cmake/config/60-config.txt) 和 [61-config.txt](udp_tcp_proxy4-cmake/config/61-config.txt)。先确认两台机器的网卡都有可互通的本地 IPv6 地址，且机器 B 上已有一个可响应请求的 UDP 服务。示例使用 `fd42:1234:5678::1` 和 `fd42:1234:5678::2` 作为占位地址，程序会检查本机网卡，请按实际地址填写。
+下面使用 [60-config.txt](config/60-config.txt) 和 [61-config.txt](config/61-config.txt)。先确认两台机器的网卡都有可互通的本地 IPv6 地址，且机器 B 上已有一个可响应请求的 UDP 服务。示例使用 `fd42:1234:5678::1` 和 `fd42:1234:5678::2` 作为占位地址，程序会检查本机网卡，请按实际地址填写。
 
 ### 1. 准备各自的配置
 
-在两台机器的 `udp_tcp_proxy4-cmake` 目录中，分别复制对应的配置文件。文件名以 `.local.txt` 结尾的副本已加入 Git 忽略列表。
+在两台机器上分别进入仓库根目录，复制对应的配置文件。文件名以 `.local.txt` 结尾的副本已加入 Git 忽略列表。
 
 ```bash
 # 机器 A

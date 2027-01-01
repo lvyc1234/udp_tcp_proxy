@@ -2,9 +2,9 @@
 /cache/
 /udp_tcp_proxy4-cmake.zip
 /3rd/*/
-/udp_tcp_proxy4-cmake/build*/
-/udp_tcp_proxy4-cmake/third_party/lib/
-/udp_tcp_proxy4-cmake/out/
+/build*/
+/third_party/lib/
+/out/
 .vs/
 x64/
 Debug/
